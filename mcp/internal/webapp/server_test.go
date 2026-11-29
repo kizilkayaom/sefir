@@ -34,6 +34,10 @@ type fakeStore struct {
 	editVersion                 int
 	limit                       int
 	offset                      int
+	companies                   []Company
+	companiesCalls              int
+	companiesAccountID          string
+	companiesDeadline           time.Time
 	writingStyle                WritingStyleProfile
 	writingStyleInput           writingstyle.Profile
 	writingStyleAccountID       string
@@ -72,6 +76,15 @@ func (f *fakeStore) Draft(ctx context.Context, id string, version int) (catalogu
 	return f.draft, f.err
 }
 func (f *fakeStore) Contacts(context.Context, int, int) ([]Contact, error) { return nil, f.err }
+
+func (f *fakeStore) Companies(ctx context.Context, limit, offset int) ([]Company, error) {
+	f.limit, f.offset = limit, offset
+	f.companiesCalls++
+	f.companiesAccountID = contextAccount(ctx).ID
+	f.companiesDeadline, _ = ctx.Deadline()
+	return f.companies, f.err
+}
+
 func (f *fakeStore) SaveContact(_ context.Context, _ string, input ContactInput) (Contact, error) {
 	f.saved = input
 	return Contact{ID: testID, Name: &input.Name, Status: input.Status}, f.err

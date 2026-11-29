@@ -187,3 +187,22 @@ func (s PostgresStore) UpdateCompany(
 	}
 	return saved, nil
 }
+
+func (s PostgresStore) DeleteCompany(ctx context.Context, companyID string) error {
+	accountID, err := contextAccountID(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := s.Pool.Exec(ctx, `
+		DELETE FROM companies AS c
+		USING accounts AS a
+		WHERE c.account_id=$1 AND c.company_id=$2 AND a.account_id=c.account_id
+			AND NOT a.legacy_reserved AND a.deletion_requested_at IS NULL`, accountID, companyID)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}

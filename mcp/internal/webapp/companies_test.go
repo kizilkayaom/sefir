@@ -1047,3 +1047,243 @@ func TestPostgresUpdateCompanyAccountIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteCompanyRequiresAccount(t *testing.T) {
+	store := PostgresStore{}
+	for _, ctx := range []context.Context{
+		context.Background(),
+		withAccount(context.Background(), Account{ID: "not-a-uuid"}),
+	} {
+		err := store.DeleteCompany(ctx, testID)
+		if err == nil || err.Error() != "authenticated account is required" {
+			t.Fatalf("account validation error = %v", err)
+		}
+	}
+}
+
+func TestPostgresDeleteCompany(t *testing.T) {
+	pool := accountTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, query := range []string{
+		"CREATE TEMP TABLE companies (LIKE public.companies INCLUDING ALL)",
+		"ALTER TABLE pg_temp.companies ADD FOREIGN KEY (account_id) REFERENCES pg_temp.accounts(account_id) ON DELETE CASCADE",
+	} {
+		if _, err := pool.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := make(map[string]string)
+	for _, name := range []string{"owner", "other"} {
+		var id string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO accounts (username) VALUES ($1)
+			RETURNING account_id::text`, name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
+	}
+	seeds := []struct{ name, account string }{
+		{"target", "owner"},
+		{"kept", "owner"},
+		{"other", "other"},
+	}
+	companies := make(map[string]Company)
+	created := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	for i, seed := range seeds {
+		website := "https://example.com/" + seed.name
+		email := seed.name + "@example.com"
+		sector := "Software tools: " + seed.name
+		summary := "Fictional résumé tools.\nCompany: " + seed.name
+		company := Company{
+			Name: seed.name + " company", WebsiteURL: &website, ContactEmail: &email,
+			Sector: &sector, Summary: &summary,
+			CreatedAt: created.Add(time.Duration(i) * time.Hour),
+		}
+		company.UpdatedAt = company.CreatedAt.Add(time.Minute)
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO companies (account_id, name, website_url, contact_email,
+				sector, summary, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING company_id::text`, ids[seed.account], company.Name, company.WebsiteURL,
+			company.ContactEmail, company.Sector, company.Summary,
+			company.CreatedAt, company.UpdatedAt).Scan(&company.CompanyID); err != nil {
+			t.Fatal(err)
+		}
+		companies[seed.name] = company
+	}
+	store := PostgresStore{Pool: pool}
+	ownerCtx := withAccount(ctx, Account{ID: ids["owner"]})
+	for _, test := range []struct {
+		name    string
+		wantErr error
+	}{
+		{name: "delete own company"},
+		{name: "already deleted", wantErr: pgx.ErrNoRows},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := store.DeleteCompany(ownerCtx, companies["target"].CompanyID); !errors.Is(err, test.wantErr) {
+				t.Fatalf("delete error = %v, want %v", err, test.wantErr)
+			}
+			var targetID string
+			if err := pool.QueryRow(ctx, `
+				SELECT company_id::text FROM pg_temp.companies WHERE company_id=$1`,
+				companies["target"].CompanyID).Scan(&targetID); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("deleted company lookup error = %v, want pgx.ErrNoRows", err)
+			}
+			var count int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM pg_temp.companies").Scan(&count); err != nil || count != 2 {
+				t.Fatalf("remaining companies = %d, want 2: %v", count, err)
+			}
+			for _, seed := range seeds {
+				if seed.name == "target" {
+					continue
+				}
+				want := companies[seed.name]
+				var owner string
+				var stored Company
+				if err := pool.QueryRow(ctx, `
+					SELECT account_id::text, company_id::text, name, website_url, contact_email,
+						sector, summary, created_at, updated_at
+					FROM pg_temp.companies WHERE company_id=$1`, want.CompanyID,
+				).Scan(&owner, &stored.CompanyID, &stored.Name, &stored.WebsiteURL, &stored.ContactEmail,
+					&stored.Sector, &stored.Summary, &stored.CreatedAt, &stored.UpdatedAt); err != nil {
+					t.Fatalf("read remaining %s company: %v", seed.name, err)
+				}
+				if owner != ids[seed.account] || stored.CompanyID != want.CompanyID || stored.Name != want.Name ||
+					!stored.CreatedAt.Equal(want.CreatedAt) || !stored.UpdatedAt.Equal(want.UpdatedAt) {
+					t.Fatalf("%s company metadata or ownership changed: %s %+v", seed.name, owner, stored)
+				}
+				for _, field := range []struct {
+					name string
+					got  *string
+					want *string
+				}{
+					{name: "website", got: stored.WebsiteURL, want: want.WebsiteURL},
+					{name: "email", got: stored.ContactEmail, want: want.ContactEmail},
+					{name: "sector", got: stored.Sector, want: want.Sector},
+					{name: "summary", got: stored.Summary, want: want.Summary},
+				} {
+					if field.got == nil || field.want == nil || *field.got != *field.want {
+						t.Fatalf("remaining %s company %s changed", seed.name, field.name)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPostgresDeleteCompanyAccountIsolation(t *testing.T) {
+	pool := accountTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, query := range []string{
+		"CREATE TEMP TABLE companies (LIKE public.companies INCLUDING ALL)",
+		"ALTER TABLE pg_temp.companies ADD FOREIGN KEY (account_id) REFERENCES pg_temp.accounts(account_id) ON DELETE CASCADE",
+	} {
+		if _, err := pool.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := make(map[string]string)
+	companies := make(map[string]Company)
+	created := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	for i, name := range []string{"owner", "other", "reserved", "deleting"} {
+		var id string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO accounts (username, legacy_reserved, deletion_requested_at)
+			VALUES ($1, $2, CASE WHEN $3::boolean THEN now() ELSE NULL END)
+			RETURNING account_id::text`, name, name == "reserved", name == "deleting").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
+		website := "https://example.com/" + name
+		email := name + "@example.com"
+		sector := "Software tools: " + name
+		summary := "Fictional résumé tools.\nCompany: " + name
+		company := Company{
+			Name: name + " company", WebsiteURL: &website, ContactEmail: &email,
+			Sector: &sector, Summary: &summary,
+			CreatedAt: created.Add(time.Duration(i) * time.Hour),
+		}
+		company.UpdatedAt = company.CreatedAt.Add(time.Minute)
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO companies (account_id, name, website_url, contact_email,
+				sector, summary, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING company_id::text`, id, company.Name, company.WebsiteURL, company.ContactEmail,
+			company.Sector, company.Summary, company.CreatedAt, company.UpdatedAt).Scan(&company.CompanyID); err != nil {
+			t.Fatal(err)
+		}
+		companies[name] = company
+	}
+	ids["missing"] = testID
+	contexts := make(map[string]context.Context)
+	for name, id := range ids {
+		contexts[name] = withAccount(ctx, Account{ID: id})
+	}
+	store := PostgresStore{Pool: pool}
+	for _, test := range []struct {
+		name            string
+		account         string
+		companyID       string
+		requestDeletion bool
+	}{
+		{name: "owner cannot delete other company", account: "owner", companyID: companies["other"].CompanyID},
+		{name: "other cannot delete owner company", account: "other", companyID: companies["owner"].CompanyID},
+		{name: "missing company", account: "owner", companyID: testID},
+		{name: "missing account", account: "missing", companyID: companies["owner"].CompanyID},
+		{name: "reserved account", account: "reserved", companyID: companies["reserved"].CompanyID},
+		{name: "deleting account", account: "deleting", companyID: companies["deleting"].CompanyID},
+		{
+			name: "stale owner context after deletion request", account: "owner",
+			companyID: companies["owner"].CompanyID, requestDeletion: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.requestDeletion {
+				if err := (PostgresAccounts{Pool: pool}).RequestDeletion(ctx, ids[test.account]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := store.DeleteCompany(contexts[test.account], test.companyID)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("delete error = %v, want pgx.ErrNoRows", err)
+			}
+			var count int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM pg_temp.companies").Scan(&count); err != nil || count != len(companies) {
+				t.Fatalf("company count = %d, want %d: %v", count, len(companies), err)
+			}
+			for name, want := range companies {
+				var owner string
+				var stored Company
+				if err := pool.QueryRow(ctx, `
+					SELECT account_id::text, company_id::text, name, website_url, contact_email,
+						sector, summary, created_at, updated_at
+					FROM pg_temp.companies WHERE company_id=$1`, want.CompanyID,
+				).Scan(&owner, &stored.CompanyID, &stored.Name, &stored.WebsiteURL, &stored.ContactEmail,
+					&stored.Sector, &stored.Summary, &stored.CreatedAt, &stored.UpdatedAt); err != nil {
+					t.Fatalf("read %s company after rejected deletion: %v", name, err)
+				}
+				if owner != ids[name] || stored.CompanyID != want.CompanyID || stored.Name != want.Name ||
+					!stored.CreatedAt.Equal(want.CreatedAt) || !stored.UpdatedAt.Equal(want.UpdatedAt) {
+					t.Fatalf("%s company metadata or ownership changed: %s %+v", name, owner, stored)
+				}
+				for _, field := range []struct {
+					name string
+					got  *string
+					want *string
+				}{
+					{name: "website", got: stored.WebsiteURL, want: want.WebsiteURL},
+					{name: "email", got: stored.ContactEmail, want: want.ContactEmail},
+					{name: "sector", got: stored.Sector, want: want.Sector},
+					{name: "summary", got: stored.Summary, want: want.Summary},
+				} {
+					if field.got == nil || field.want == nil || *field.got != *field.want {
+						t.Fatalf("%s company %s changed after rejected deletion", name, field.name)
+					}
+				}
+			}
+		})
+	}
+}

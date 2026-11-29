@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings/writing-styles/{id}", s.protect(s.handleUpdateWritingStyle))
 	mux.HandleFunc("DELETE /api/settings/writing-styles/{id}", s.protect(s.handleDeleteWritingStyle))
 	mux.HandleFunc("GET /api/settings/writing-styles/{id}/export", s.protect(s.handleExportWritingStyle))
+	mux.HandleFunc("GET /api/companies", s.protect(s.handleCompanies))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Endpoint not found")
 	})
