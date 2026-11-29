@@ -79,11 +79,14 @@ class ResumeExtractionTests(unittest.TestCase):
                     self.assertIs(get_configuration(), configuration)
 
     def test_memory_exhaustion_returns_safe_validation_error(self) -> None:
-        with patch(
-            "pypdf.PageObject.extract_text", side_effect=MemoryError("private details")
+        with (
+            patch(
+                "pypdf.PageObject.extract_text",
+                side_effect=MemoryError("private details"),
+            ),
+            self.assertRaises(ResumeExtractionError) as raised,
         ):
-            with self.assertRaises(ResumeExtractionError) as raised:
-                extract_resume_pdf(make_pdf(["Fictional résumé"]))
+            extract_resume_pdf(make_pdf(["Fictional résumé"]))
         self.assertEqual(str(raised.exception), PDF_COMPLEXITY_ERROR)
 
     def test_extracts_pages_in_order_and_preserves_facts(self) -> None:

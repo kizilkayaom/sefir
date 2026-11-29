@@ -106,15 +106,13 @@ class ResumeBridgeTests(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "\n".join(
-                    [
-                        "from sefir_ingestion.resume_bridge import limit_process_memory, MAX_PROCESS_BYTES",
-                        "limit_process_memory()",
-                        "try:",
-                        "    data = bytearray(MAX_PROCESS_BYTES + 1)",
-                        "except MemoryError:",
-                        "    print('limited')",
-                    ]
+                (
+                    "from sefir_ingestion.resume_bridge import limit_process_memory, MAX_PROCESS_BYTES\n"
+                    "limit_process_memory()\n"
+                    "try:\n"
+                    "    data = bytearray(MAX_PROCESS_BYTES + 1)\n"
+                    "except MemoryError:\n"
+                    "    print('limited')"
                 ),
             ],
             capture_output=True,
