@@ -60,6 +60,7 @@ type Store interface {
 	UpdateWritingStyle(context.Context, string, int, writingstyle.Profile) (WritingStyleProfile, error)
 	DeleteWritingStyle(context.Context, string) error
 	Companies(context.Context, int, int) ([]Company, error)
+	Company(context.Context, string) (Company, error)
 }
 
 type PostgresStore struct {
