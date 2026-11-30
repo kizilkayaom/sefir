@@ -209,3 +209,180 @@ func TestHandleCompaniesHandlesStoreErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleCompany(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, _ := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	created := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	website := "https://example.com/products"
+	email := "contact@example.com"
+	sector := "Software tools"
+	summary := "Builds résumé tools.\nSupports small teams."
+	populated := Company{
+		CompanyID: testID, Name: "Example Systems", WebsiteURL: &website,
+		ContactEmail: &email, Sector: &sector, Summary: &summary,
+		CreatedAt: created, UpdatedAt: created.Add(time.Hour),
+	}
+	for _, test := range []struct {
+		name    string
+		query   string
+		company Company
+	}{
+		{name: "populated optional fields", company: populated},
+		{
+			name: "null optional fields",
+			company: Company{
+				CompanyID: "22222222-2222-4222-8222-222222222222", Name: "Minimal company",
+				CreatedAt: created.Add(24 * time.Hour), UpdatedAt: created.Add(25 * time.Hour),
+			},
+		},
+		{name: "account parameter cannot change owner", query: "?account_id=" + testID, company: populated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store.company = test.company
+			calls := store.companyLookupCalls
+			before := time.Now()
+			response := request(server, "GET", "/api/companies/"+test.company.CompanyID+test.query, "", cookie, "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("get company: %d %s", response.Code, response.Body.String())
+			}
+			var got Company
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			want := test.company
+			if got.CompanyID != want.CompanyID || got.Name != want.Name ||
+				!got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+				t.Fatalf("company metadata = %+v, want %+v", got, want)
+			}
+			for _, field := range []struct {
+				name string
+				got  *string
+				want *string
+			}{
+				{name: "website", got: got.WebsiteURL, want: want.WebsiteURL},
+				{name: "email", got: got.ContactEmail, want: want.ContactEmail},
+				{name: "sector", got: got.Sector, want: want.Sector},
+				{name: "summary", got: got.Summary, want: want.Summary},
+			} {
+				if field.want == nil {
+					if field.got != nil {
+						t.Fatalf("company %s should be null, got %q", field.name, *field.got)
+					}
+				} else if field.got == nil || *field.got != *field.want {
+					t.Fatalf("company %s differs from expected %q", field.name, *field.want)
+				}
+			}
+			if store.companyLookupID != want.CompanyID || store.companyLookupAccountID != accountID || store.companyLookupCalls != calls+1 {
+				t.Fatalf("wrong storage request: id=%s account=%s calls=%d", store.companyLookupID, store.companyLookupAccountID, store.companyLookupCalls)
+			}
+			if store.companyLookupDeadline.Before(before.Add(5*time.Second)) || store.companyLookupDeadline.After(time.Now().Add(5*time.Second)) {
+				t.Fatal("storage did not receive a five-second deadline")
+			}
+		})
+	}
+}
+
+func TestHandleCompanyRejectsInvalidID(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, _ := login(t, server)
+	for _, id := range []string{
+		"not-a-uuid", testID[:len(testID)-1], testID + "-extra",
+		"11111111111141118111111111111111", "gggggggg-1111-4111-8111-111111111111",
+		"%20" + testID + "%20",
+	} {
+		t.Run(id, func(t *testing.T) {
+			response := request(server, "GET", "/api/companies/"+id, "", cookie, "")
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusBadRequest || len(result) != 1 ||
+				result["error"] != "A company UUID is required" || store.companyLookupCalls != 0 {
+				t.Fatalf("invalid ID reached storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyLookupCalls)
+			}
+		})
+	}
+}
+
+func TestHandleCompanyRequiresActiveSession(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, _ := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	expiredCookie := &http.Cookie{Name: "sefir_session", Value: "expired-company-lookup-session"}
+	expired := server.sessions[cookie.Value]
+	expired.Expires = time.Now().Add(-time.Minute)
+	server.sessions[expiredCookie.Value] = expired
+	for _, test := range []struct {
+		name            string
+		cookie          *http.Cookie
+		requestDeletion bool
+		status          int
+		message         string
+	}{
+		{name: "missing session", status: http.StatusUnauthorized, message: "Sign in to continue"},
+		{
+			name: "unknown session", cookie: &http.Cookie{Name: "sefir_session", Value: "unknown"},
+			status: http.StatusUnauthorized, message: "Sign in to continue",
+		},
+		{name: "expired session", cookie: expiredCookie, status: http.StatusUnauthorized, message: "Sign in to continue"},
+		{name: "deleting account", cookie: cookie, requestDeletion: true, status: http.StatusNotFound, message: "Record not found"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.requestDeletion {
+				if err := server.accounts.RequestDeletion(context.Background(), accountID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response := request(server, "GET", "/api/companies/"+testID, "", test.cookie, "")
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != test.status || len(result) != 1 ||
+				result["error"] != test.message || store.companyLookupCalls != 0 {
+				t.Fatalf("inactive session reached company storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyLookupCalls)
+			}
+		})
+	}
+}
+
+func TestHandleCompanyHandlesStoreErrors(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, _ := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	store.company = Company{CompanyID: testID, Name: "Private company details"}
+	for _, test := range []struct {
+		name    string
+		err     error
+		status  int
+		message string
+	}{
+		{name: "not found", err: pgx.ErrNoRows, status: http.StatusNotFound, message: "Record not found"},
+		{
+			name: "database failure", err: errors.New("private database details"),
+			status: http.StatusServiceUnavailable, message: "Database operation failed. Please try again.",
+		},
+		{
+			name: "timeout", err: context.DeadlineExceeded,
+			status: http.StatusServiceUnavailable, message: "Database operation failed. Please try again.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store.err = test.err
+			calls := store.companyLookupCalls
+			response := request(server, "GET", "/api/companies/"+testID, "", cookie, "")
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != test.status || len(result) != 1 || result["error"] != test.message {
+				t.Fatalf("unexpected lookup error response: %d %s", response.Code, response.Body.String())
+			}
+			if store.companyLookupCalls != calls+1 || store.companyLookupID != testID || store.companyLookupAccountID != accountID {
+				t.Fatalf("wrong storage request: id=%s account=%s calls=%d", store.companyLookupID, store.companyLookupAccountID, store.companyLookupCalls)
+			}
+		})
+	}
+}
