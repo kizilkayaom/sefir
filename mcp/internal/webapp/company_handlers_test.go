@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -486,6 +487,72 @@ func TestHandleCreateCompanyRejectsInvalidInput(t *testing.T) {
 			if response.Code != http.StatusUnprocessableEntity || len(result) != 1 ||
 				result["error"] != test.message || store.companyCreateCalls != 0 {
 				t.Fatalf("invalid company input reached storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyCreateCalls)
+			}
+		})
+	}
+}
+
+func TestHandleCreateCompanyRejectsMalformedRequest(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	for _, test := range []struct {
+		name        string
+		body        string
+		contentType string
+		status      int
+		message     string
+	}{
+		{
+			name: "empty body", contentType: "application/json",
+			status: http.StatusBadRequest, message: "Invalid request body",
+		},
+		{
+			name: "invalid JSON", body: "{", contentType: "application/json",
+			status: http.StatusBadRequest, message: "Invalid request body",
+		},
+		{
+			name: "unknown field", body: `{"name":"Example","account_id":"other"}`, contentType: "application/json",
+			status: http.StatusBadRequest, message: "Invalid request body",
+		},
+		{
+			name: "wrong field type", body: `{"name":123}`, contentType: "application/json",
+			status: http.StatusBadRequest, message: "Invalid request body",
+		},
+		{
+			name: "multiple JSON objects", body: `{"name":"Example"} {}`, contentType: "application/json",
+			status: http.StatusBadRequest, message: "Expected one JSON object",
+		},
+		{
+			name: "oversized body", body: `{"name":"Example","summary":"` + strings.Repeat("x", 1<<20) + `"}`,
+			contentType: "application/json", status: http.StatusBadRequest, message: "Invalid request body",
+		},
+		{
+			name: "missing content type", body: `{"name":"Example"}`,
+			status: http.StatusUnsupportedMediaType, message: "Send application/json",
+		},
+		{
+			name: "wrong content type", body: `{"name":"Example"}`, contentType: "text/plain",
+			status: http.StatusUnsupportedMediaType, message: "Send application/json",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "http://localhost:8080/api/companies", strings.NewReader(test.body))
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.Header.Set("Origin", "http://localhost:8080")
+			if test.contentType != "" {
+				r.Header.Set("Content-Type", test.contentType)
+			}
+			r.Header.Set("X-CSRF-Token", csrf)
+			r.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, r)
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != test.status || len(result) != 1 ||
+				result["error"] != test.message || store.companyCreateCalls != 0 {
+				t.Fatalf("malformed company request reached storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyCreateCalls)
 			}
 		})
 	}
