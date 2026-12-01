@@ -95,7 +95,7 @@ func (s *Server) handleCreateCompany(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	validated, err := validateCompanyInput(input) 
+	validated, err := validateCompanyInput(input)
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -110,5 +110,4 @@ func (s *Server) handleCreateCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, company)
-
 }

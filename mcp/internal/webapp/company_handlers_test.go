@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,6 +280,212 @@ func TestHandleCompany(t *testing.T) {
 			}
 			if store.companyLookupDeadline.Before(before.Add(5*time.Second)) || store.companyLookupDeadline.After(time.Now().Add(5*time.Second)) {
 				t.Fatal("storage did not receive a five-second deadline")
+			}
+		})
+	}
+}
+
+func TestHandleCreateCompany(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	created := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+	website := "https://example.com/products"
+	email := "contact@example.com"
+	sector := "Software tools"
+	summary := "Builds résumé tools.\n  Supports small teams."
+	for _, test := range []struct {
+		name    string
+		body    map[string]string
+		input   CompanyInput
+		company Company
+	}{
+		{
+			name: "populated fields are trimmed",
+			body: map[string]string{
+				"name":          " \tExample Systems\n ",
+				"website_url":   " \t" + website + "\n ",
+				"contact_email": " \t" + email + "\n ",
+				"sector":        " \t" + sector + "\n ",
+				"summary":       " \n" + summary + "\t ",
+			},
+			input: CompanyInput{
+				Name: "Example Systems", WebsiteURL: website, ContactEmail: email,
+				Sector: sector, Summary: summary,
+			},
+			company: Company{
+				CompanyID: testID, Name: "Example Systems", WebsiteURL: &website,
+				ContactEmail: &email, Sector: &sector, Summary: &summary,
+				CreatedAt: created, UpdatedAt: created,
+			},
+		},
+		{
+			name:  "name only",
+			body:  map[string]string{"name": "Minimal company"},
+			input: CompanyInput{Name: "Minimal company"},
+			company: Company{
+				CompanyID: "22222222-2222-4222-8222-222222222222", Name: "Minimal company",
+				CreatedAt: created.Add(time.Hour), UpdatedAt: created.Add(time.Hour),
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := json.Marshal(test.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.company = test.company
+			calls := store.companyCreateCalls
+			before := time.Now()
+			response := request(server, "POST", "/api/companies", string(body), cookie, csrf)
+			after := time.Now()
+			if response.Code != http.StatusCreated {
+				t.Fatalf("create company: %d %s", response.Code, response.Body.String())
+			}
+			var got Company
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			want := test.company
+			if got.CompanyID != want.CompanyID || got.Name != want.Name ||
+				!got.CreatedAt.Equal(want.CreatedAt) || !got.UpdatedAt.Equal(want.UpdatedAt) {
+				t.Fatalf("company metadata = %+v, want %+v", got, want)
+			}
+			for _, field := range []struct {
+				name string
+				got  *string
+				want *string
+			}{
+				{name: "website", got: got.WebsiteURL, want: want.WebsiteURL},
+				{name: "email", got: got.ContactEmail, want: want.ContactEmail},
+				{name: "sector", got: got.Sector, want: want.Sector},
+				{name: "summary", got: got.Summary, want: want.Summary},
+			} {
+				if field.want == nil {
+					if field.got != nil {
+						t.Fatalf("company %s should be null, got %q", field.name, *field.got)
+					}
+				} else if field.got == nil || *field.got != *field.want {
+					t.Fatalf("company %s differs from expected %q", field.name, *field.want)
+				}
+			}
+			if store.companyCreateInput != test.input {
+				t.Fatalf("storage input = %+v, want %+v", store.companyCreateInput, test.input)
+			}
+			if store.companyCreateAccountID != accountID || store.companyCreateCalls != calls+1 {
+				t.Fatalf("wrong storage request: account=%s calls=%d", store.companyCreateAccountID, store.companyCreateCalls)
+			}
+			if store.companyCreateDeadline.Before(before.Add(5*time.Second)) || store.companyCreateDeadline.After(after.Add(5*time.Second)) {
+				t.Fatal("storage did not receive a five-second deadline")
+			}
+		})
+	}
+}
+
+func TestHandleCreateCompanyRejectsInvalidInput(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	for _, test := range []struct {
+		name    string
+		input   CompanyInput
+		message string
+	}{
+		{
+			name:    "empty name",
+			input:   CompanyInput{},
+			message: "Company name must be between 1 and 200 characters",
+		},
+		{
+			name:    "whitespace name",
+			input:   CompanyInput{Name: " \t\n\u2003 "},
+			message: "Company name must be between 1 and 200 characters",
+		},
+		{
+			name:    "name exceeds character limit",
+			input:   CompanyInput{Name: strings.Repeat("é", 201)},
+			message: "Company name must be between 1 and 200 characters",
+		},
+		{
+			name:    "relative website",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "/products"},
+			message: "Website URL must be an absolute HTTP or HTTPS URL with a hostname and no embedded credentials",
+		},
+		{
+			name:    "unsupported website scheme",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "ftp://example.com/products"},
+			message: "Website URL must be an absolute HTTP or HTTPS URL with a hostname and no embedded credentials",
+		},
+		{
+			name:    "website credentials",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "https://user:password@example.com/products"},
+			message: "Website URL must be an absolute HTTP or HTTPS URL with a hostname and no embedded credentials",
+		},
+		{
+			name: "website exceeds byte limit",
+			input: CompanyInput{
+				Name: "Example Systems", WebsiteURL: "https://example.com/" + strings.Repeat("a", 2049-len("https://example.com/")),
+			},
+			message: "Website URL must not exceed 2,048 bytes",
+		},
+		{
+			name:    "invalid email",
+			input:   CompanyInput{Name: "Example Systems", ContactEmail: "not-an-email"},
+			message: "Enter a valid contact email address without a display name",
+		},
+		{
+			name:    "email display name",
+			input:   CompanyInput{Name: "Example Systems", ContactEmail: "Person <person@example.com>"},
+			message: "Enter a valid contact email address without a display name",
+		},
+		{
+			name:    "sector exceeds character limit",
+			input:   CompanyInput{Name: "Example Systems", Sector: strings.Repeat("é", 201)},
+			message: "Sector must not exceed 200 characters",
+		},
+		{
+			name:    "summary exceeds byte limit",
+			input:   CompanyInput{Name: "Example Systems", Summary: strings.Repeat("é", 5000) + "a"},
+			message: "Summary must not exceed 10,000 bytes",
+		},
+		{
+			name:    "name contains NUL",
+			input:   CompanyInput{Name: "Example\x00Systems"},
+			message: "Company name contains invalid text",
+		},
+		{
+			name:    "website contains NUL",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "https://example.com/\x00products"},
+			message: "Website URL contains invalid text",
+		},
+		{
+			name:    "email contains NUL",
+			input:   CompanyInput{Name: "Example Systems", ContactEmail: "person\x00@example.com"},
+			message: "Contact email contains invalid text",
+		},
+		{
+			name:    "sector contains NUL",
+			input:   CompanyInput{Name: "Example Systems", Sector: "Software\x00tools"},
+			message: "Sector contains invalid text",
+		},
+		{
+			name:    "summary contains NUL",
+			input:   CompanyInput{Name: "Example Systems", Summary: "Builds\x00software tools."},
+			message: "Summary contains invalid text",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := json.Marshal(test.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := request(server, "POST", "/api/companies", string(body), cookie, csrf)
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusUnprocessableEntity || len(result) != 1 ||
+				result["error"] != test.message || store.companyCreateCalls != 0 {
+				t.Fatalf("invalid company input reached storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyCreateCalls)
 			}
 		})
 	}
