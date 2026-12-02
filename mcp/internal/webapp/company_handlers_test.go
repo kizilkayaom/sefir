@@ -558,6 +558,226 @@ func TestHandleCreateCompanyRejectsMalformedRequest(t *testing.T) {
 	}
 }
 
+func TestHandleCreateCompanyRequiresActiveSession(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	expiredCookie := &http.Cookie{Name: cookie.Name, Value: "expired-company-create-session"}
+	expired := server.sessions[cookie.Value]
+	expired.Expires = time.Now().Add(-time.Minute)
+	server.sessions[expiredCookie.Value] = expired
+	for _, test := range []struct {
+		name            string
+		cookie          *http.Cookie
+		requestDeletion bool
+		status          int
+		message         string
+	}{
+		{name: "missing session", status: http.StatusUnauthorized, message: "Sign in to continue"},
+		{
+			name: "unknown session", cookie: &http.Cookie{Name: cookie.Name, Value: "unknown"},
+			status: http.StatusUnauthorized, message: "Sign in to continue",
+		},
+		{name: "expired session", cookie: expiredCookie, status: http.StatusUnauthorized, message: "Sign in to continue"},
+		{name: "deleting account", cookie: cookie, requestDeletion: true, status: http.StatusNotFound, message: "Record not found"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.requestDeletion {
+				if err := server.accounts.RequestDeletion(context.Background(), accountID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response := request(server, "POST", "/api/companies", `{"name":"Example Systems"}`, test.cookie, csrf)
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != test.status || len(result) != 1 ||
+				result["error"] != test.message || store.companyCreateCalls != 0 {
+				t.Fatalf("inactive session reached company creation storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyCreateCalls)
+			}
+		})
+	}
+}
+
+func TestHandleCreateCompanyRequiresCSRFAndOrigin(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	for _, test := range []struct {
+		name   string
+		csrf   string
+		origin string
+	}{
+		{name: "missing CSRF token", origin: "http://localhost:8080"},
+		{name: "incorrect CSRF token", csrf: "incorrect", origin: "http://localhost:8080"},
+		{name: "missing origin", csrf: csrf},
+		{name: "incorrect origin", csrf: csrf, origin: "https://other.example"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "http://localhost:8080/api/companies", strings.NewReader(`{"name":"Example Systems"}`))
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.Header.Set("Content-Type", "application/json")
+			if test.origin != "" {
+				r.Header.Set("Origin", test.origin)
+			}
+			if test.csrf != "" {
+				r.Header.Set("X-CSRF-Token", test.csrf)
+			}
+			r.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, r)
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusForbidden || len(result) != 1 ||
+				result["error"] != "Session validation failed. Refresh and try again." || store.companyCreateCalls != 0 {
+				t.Fatalf("invalid CSRF token or origin reached company creation storage or returned the wrong error: %d %s; store calls: %d", response.Code, response.Body.String(), store.companyCreateCalls)
+			}
+		})
+	}
+}
+
+func TestHandleCreateCompanyHandlesStoreErrors(t *testing.T) {
+	server, store, _, _ := fixture(t)
+	cookie, csrf := login(t, server)
+	accountID := server.sessions[cookie.Value].AccountID
+	store.company = Company{CompanyID: testID, Name: "Private company details"}
+	for _, test := range []struct {
+		name    string
+		err     error
+		status  int
+		message string
+	}{
+		{name: "not found", err: pgx.ErrNoRows, status: http.StatusNotFound, message: "Record not found"},
+		{
+			name: "database failure", err: errors.New("private database details"),
+			status: http.StatusServiceUnavailable, message: "Database operation failed. Please try again.",
+		},
+		{
+			name: "timeout", err: context.DeadlineExceeded,
+			status: http.StatusServiceUnavailable, message: "Database operation failed. Please try again.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store.err = test.err
+			calls := store.companyCreateCalls
+			response := request(server, "POST", "/api/companies", `{"name":" Example Systems "}`, cookie, csrf)
+			var result map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != test.status || len(result) != 1 || result["error"] != test.message {
+				t.Fatalf("unexpected company creation error response: %d %s", response.Code, response.Body.String())
+			}
+			if store.companyCreateCalls != calls+1 || store.companyCreateAccountID != accountID ||
+				store.companyCreateInput != (CompanyInput{Name: "Example Systems"}) {
+				t.Fatalf("wrong storage request: input=%+v account=%s calls=%d", store.companyCreateInput, store.companyCreateAccountID, store.companyCreateCalls)
+			}
+		})
+	}
+}
+
+func TestValidateCompanyInput(t *testing.T) {
+	longEmail := strings.Repeat("a", 64) + "@" + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	for _, test := range []struct {
+		name    string
+		input   CompanyInput
+		message string
+	}{
+		{
+			name:  "minimum name length",
+			input: CompanyInput{Name: "é"},
+		},
+		{
+			name:  "name at character limit",
+			input: CompanyInput{Name: strings.Repeat("é", 200)},
+		},
+		{
+			name: "website at byte limit",
+			input: CompanyInput{
+				Name: "Example Systems", WebsiteURL: "https://example.com/" + strings.Repeat("a", 2048-len("https://example.com/")),
+			},
+		},
+		{
+			name:  "email at byte limit",
+			input: CompanyInput{Name: "Example Systems", ContactEmail: longEmail},
+		},
+		{
+			name:  "sector at character limit",
+			input: CompanyInput{Name: "Example Systems", Sector: strings.Repeat("é", 200)},
+		},
+		{
+			name:  "summary at byte limit",
+			input: CompanyInput{Name: "Example Systems", Summary: strings.Repeat("é", 5000)},
+		},
+		{
+			name:  "HTTP website",
+			input: CompanyInput{Name: "Example Systems", WebsiteURL: "http://example.com/products"},
+		},
+		{
+			name:  "uppercase HTTPS scheme",
+			input: CompanyInput{Name: "Example Systems", WebsiteURL: "HTTPS://example.com/products"},
+		},
+		{
+			name:    "malformed website",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "https://example.com/%zz"},
+			message: "Website URL must be an absolute HTTP or HTTPS URL with a hostname and no embedded credentials",
+		},
+		{
+			name:    "website without hostname",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "https:///products"},
+			message: "Website URL must be an absolute HTTP or HTTPS URL with a hostname and no embedded credentials",
+		},
+		{
+			name:    "email exceeds byte limit",
+			input:   CompanyInput{Name: "Example Systems", ContactEmail: longEmail + "d"},
+			message: "Enter a valid contact email address without a display name",
+		},
+		{
+			name:    "invalid UTF-8 name",
+			input:   CompanyInput{Name: "Example\xffSystems"},
+			message: "Company name contains invalid text",
+		},
+		{
+			name:    "invalid UTF-8 website",
+			input:   CompanyInput{Name: "Example Systems", WebsiteURL: "https://example.com/\xffproducts"},
+			message: "Website URL contains invalid text",
+		},
+		{
+			name:    "invalid UTF-8 email",
+			input:   CompanyInput{Name: "Example Systems", ContactEmail: "person\xff@example.com"},
+			message: "Contact email contains invalid text",
+		},
+		{
+			name:    "invalid UTF-8 sector",
+			input:   CompanyInput{Name: "Example Systems", Sector: "Software\xfftools"},
+			message: "Sector contains invalid text",
+		},
+		{
+			name:    "invalid UTF-8 summary",
+			input:   CompanyInput{Name: "Example Systems", Summary: "Builds\xffsoftware tools."},
+			message: "Summary contains invalid text",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := validateCompanyInput(test.input)
+			if test.message != "" {
+				if err == nil || err.Error() != test.message || got != (CompanyInput{}) {
+					t.Fatalf("invalid company input returned %+v, %v; want empty input and %q", got, err, test.message)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("valid company input rejected: %v", err)
+			}
+			if got != test.input {
+				t.Fatalf("validated input = %+v, want %+v", got, test.input)
+			}
+		})
+	}
+}
+
 func TestHandleCompanyRejectsInvalidID(t *testing.T) {
 	server, store, _, _ := fixture(t)
 	cookie, _ := login(t, server)

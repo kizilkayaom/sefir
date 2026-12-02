@@ -138,6 +138,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/companies", s.protect(s.handleCompanies))
 	mux.HandleFunc("GET /api/companies/{id}", s.protect(s.handleCompany))
 	mux.HandleFunc("POST /api/companies", s.protect(s.handleCreateCompany))
+	mux.HandleFunc("PUT /api/companies/{id}", s.protect(s.handleUpdateCompany))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Endpoint not found")
 	})

@@ -111,3 +111,31 @@ func (s *Server) handleCreateCompany(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, company)
 }
+
+func (s *Server) handleUpdateCompany(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+
+	var input CompanyInput
+	if !decode(w, r, &input) {
+		return
+	}
+	validated, err := validateCompanyInput(input)
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	company, err := s.store.UpdateCompany(ctx, id, validated)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, company)
+}
