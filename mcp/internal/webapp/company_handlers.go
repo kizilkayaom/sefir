@@ -139,3 +139,18 @@ func (s *Server) handleUpdateCompany(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, company)
 }
+
+func (s *Server) handleDeleteCompany(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.store.DeleteCompany(ctx, id); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}

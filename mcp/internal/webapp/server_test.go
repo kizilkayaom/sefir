@@ -76,6 +76,10 @@ type fakeStore struct {
 	companyUpdateAccountID      string
 	companyUpdateCalls          int
 	companyUpdateDeadline       time.Time
+	companyDeleteID             string
+	companyDeleteAccountID      string
+	companyDeleteCalls          int
+	companyDeleteDeadline       time.Time
 }
 
 func (f *fakeStore) Drafts(_ context.Context, limit, offset int) ([]catalogue.Draft, error) {
@@ -122,6 +126,14 @@ func (f *fakeStore) UpdateCompany(ctx context.Context, id string, input CompanyI
 	f.companyUpdateCalls++
 	f.companyUpdateDeadline, _ = ctx.Deadline()
 	return f.company, f.err
+}
+
+func (f *fakeStore) DeleteCompany(ctx context.Context, id string) error {
+	f.companyDeleteID = id
+	f.companyDeleteAccountID = contextAccount(ctx).ID
+	f.companyDeleteCalls++
+	f.companyDeleteDeadline, _ = ctx.Deadline()
+	return f.err
 }
 
 func (f *fakeStore) SaveContact(_ context.Context, _ string, input ContactInput) (Contact, error) {

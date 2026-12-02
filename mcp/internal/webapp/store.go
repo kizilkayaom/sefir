@@ -63,6 +63,7 @@ type Store interface {
 	Company(context.Context, string) (Company, error)
 	CreateCompany(context.Context, CompanyInput) (Company, error)
 	UpdateCompany(context.Context, string, CompanyInput) (Company, error)
+	DeleteCompany(context.Context, string) error
 }
 
 type PostgresStore struct {
