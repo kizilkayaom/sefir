@@ -60,6 +60,25 @@ export type AIModel = {
   name: string
 }
 
+export type Company = {
+  company_id: string
+  name: string
+  website_url: string | null
+  contact_email: string | null
+  sector: string | null
+  summary: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type CompanyInput = {
+  name: string
+  website_url: string
+  contact_email: string
+  sector: string
+  summary: string
+}
+
 export type Contact = {
   id: string
   name: string | null

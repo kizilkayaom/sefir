@@ -9,6 +9,7 @@ import { api, errorMessage, setCSRFToken } from '@/lib/api'
 import { watchHashNavigation } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { ActivityPage } from '@/pages/activity'
+import { CompaniesPage } from '@/pages/companies'
 import { ContactsPage } from '@/pages/contacts'
 import { DraftsPage } from '@/pages/drafts'
 import { GeneratePage } from '@/pages/generate'
@@ -21,6 +22,7 @@ const SettingsPage = lazy(() => import('@/pages/settings').then((module) => ({ d
 const tabs = [
   { id: 'drafts', label: 'Drafts' },
   { id: 'contacts', label: 'Contacts' },
+  { id: 'companies', label: 'Companies' },
   { id: 'new', label: 'New draft' },
   { id: 'activity', label: 'Activity' },
   { id: 'settings', label: 'Settings' },
@@ -143,6 +145,7 @@ function App() {
         {error && <p role="alert" className="mb-4 text-destructive">{error}</p>}
         {tab === 'drafts' && <DraftsPage key={createdDraft ? `${createdDraft.draft_id}:${createdDraft.version}` : 'saved'} initialDraft={createdDraft} onSaved={setCreatedDraft} />}
         {tab === 'contacts' && <ContactsPage onDraft={(selected) => { setContact(selected); window.location.hash = 'new' }} />}
+        {tab === 'companies' && <CompaniesPage />}
         {tab === 'new' && <GeneratePage key={contact?.id ?? 'choose'} contact={contact} onCreated={(draft) => { setCreatedDraft(draft); window.location.hash = 'drafts' }} />}
         {tab === 'activity' && <ActivityPage />}
         {tab === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage onDeleted={() => {
