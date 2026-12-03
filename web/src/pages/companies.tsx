@@ -4,6 +4,7 @@ import { CompanyForm } from '@/components/company-form'
 import { PageControls } from '@/components/page-controls'
 import { Button } from '@/components/ui/button'
 import { useResource } from '@/hooks/use-resource'
+import { api, errorMessage } from '@/lib/api'
 import type { Company, Page } from '@/types/api'
 
 export function CompaniesPage() {
@@ -11,11 +12,32 @@ export function CompaniesPage() {
   const companies = useResource<Page<Company>>(`/api/companies?limit=25&offset=${offset}`)
   const [editor, setEditor] = useState<{ company: Company | null } | null>(null)
   const [notice, setNotice] = useState('')
+  const [deletingID, setDeletingID] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const busy = editor !== null || deletingID !== null
 
   function startEditing(company: Company | null) {
-    if (editor) return
+    if (busy) return
     setNotice('')
+    setDeleteError('')
     setEditor({ company })
+  }
+
+  async function remove(company: Company) {
+    if (busy || !window.confirm(`Delete company "${company.name}"? This cannot be undone.`)) return
+    setNotice('')
+    setDeleteError('')
+    setDeletingID(company.company_id)
+    try {
+      await api(`/api/companies/${encodeURIComponent(company.company_id)}`, { method: 'DELETE' })
+      setNotice(`${company.name} deleted.`)
+      if (offset > 0 && companies.data?.items.length === 1) setOffset(offset - 25)
+      else companies.reload()
+    } catch (error) {
+      setDeleteError(errorMessage(error))
+    } finally {
+      setDeletingID(null)
+    }
   }
 
   return (
@@ -25,9 +47,10 @@ export function CompaniesPage() {
           <h1 className="text-3xl font-semibold">Companies</h1>
           <p className="mt-2 text-muted-foreground">Company details and background for your outreach.</p>
         </div>
-        <Button disabled={editor !== null} onClick={() => startEditing(null)}>Add company</Button>
+        <Button disabled={busy} onClick={() => startEditing(null)}>Add company</Button>
       </div>
       {notice && <p role="status" className="mt-4 break-words">{notice}</p>}
+      {deleteError && <p role="alert" className="mt-4 text-destructive">{deleteError}</p>}
       {editor && (
         <div className="mt-6 max-w-2xl">
           <CompanyForm
@@ -43,12 +66,12 @@ export function CompaniesPage() {
           />
         </div>
       )}
-      <PageControls offset={offset} hasMore={companies.data?.has_more ?? false} loading={companies.loading || editor !== null} onPage={setOffset} onRefresh={companies.reload} />
+      <PageControls offset={offset} hasMore={companies.data?.has_more ?? false} loading={companies.loading || busy} onPage={setOffset} onRefresh={companies.reload} />
       {companies.loading && <p role="status">Loading companies…</p>}
       {companies.error && (
         <div role="alert" className="space-y-3">
           <p className="text-destructive">{companies.error}</p>
-          <Button variant="outline" disabled={editor !== null} onClick={companies.reload}>Retry</Button>
+          <Button variant="outline" disabled={busy} onClick={companies.reload}>Retry</Button>
         </div>
       )}
       {companies.data?.items.length === 0 && (
@@ -79,7 +102,12 @@ export function CompaniesPage() {
               )}
             </dl>
             {company.summary && <p className="whitespace-pre-wrap break-words text-sm">{company.summary}</p>}
-            <Button variant="outline" disabled={editor !== null} onClick={() => startEditing(company)}>Edit {company.name}</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={busy} onClick={() => startEditing(company)}>Edit {company.name}</Button>
+              <Button variant="destructive" disabled={busy} onClick={() => remove(company)}>
+                {deletingID === company.company_id ? 'Deleting…' : `Delete ${company.name}`}
+              </Button>
+            </div>
           </li>
         ))}
       </ul>

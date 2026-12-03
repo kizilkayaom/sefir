@@ -19,6 +19,9 @@ async function mockCompaniesAPI(page: Page) {
     saves: [] as { method: string, id: string | null, input: CompanyInput, csrf: string | undefined }[],
     saveError: '',
     saveWait: null as Promise<void> | null,
+    deletes: [] as { id: string, csrf: string | undefined }[],
+    deleteError: '',
+    deleteWait: null as Promise<void> | null,
   }
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -40,6 +43,14 @@ async function mockCompaniesAPI(page: Page) {
       })
     }
     const update = /^\/api\/companies\/([^/]+)$/.exec(url.pathname)
+    if (update && request.method() === 'DELETE') {
+      const id = update[1]
+      state.deletes.push({ id, csrf: request.headers()['x-csrf-token'] })
+      if (state.deleteWait) await state.deleteWait
+      if (state.deleteError) return reply({ error: state.deleteError }, 503)
+      state.companies = state.companies.filter((company) => company.company_id !== id)
+      return reply({ status: 'deleted' })
+    }
     if ((url.pathname === '/api/companies' && request.method() === 'POST') || (update && request.method() === 'PUT')) {
       const input = request.postDataJSON() as CompanyInput
       const id = update?.[1] ?? null
@@ -90,7 +101,7 @@ test('company creation prevents duplicate saves and returns to the first page', 
     await expect(form.getByLabel('Name', { exact: true })).toBeDisabled()
     await expect(form.getByRole('button', { name: 'Saving…' })).toBeDisabled()
     await expect(form.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled()
-    for (const name of ['Add company', 'Previous', 'Next', 'Refresh', 'Edit Company 26']) {
+    for (const name of ['Add company', 'Previous', 'Next', 'Refresh', 'Edit Company 26', 'Delete Company 26']) {
       await expect(page.getByRole('button', { name, exact: true })).toBeDisabled()
     }
   } finally {
@@ -121,7 +132,7 @@ test('company edits clear optional fields and refresh the current page', async (
   await expect(form.getByRole('button', { name: 'Save company' })).toBeDisabled()
   await form.getByLabel('Name', { exact: true }).fill('Renamed company')
   for (const label of ['Website URL', 'Contact email', 'Sector', 'Summary']) {
-    await form.getByLabel(label, { exact: true }).fill('')
+    await form.getByRole('textbox', { name: label, exact: true }).fill('')
   }
   await form.getByRole('button', { name: 'Save company' }).click()
   await expect(form).toHaveCount(0)
@@ -134,7 +145,7 @@ test('company edits clear optional fields and refresh the current page', async (
   }])
   await page.getByRole('button', { name: 'Edit Renamed company', exact: true }).click()
   for (const label of ['Website URL', 'Contact email', 'Sector', 'Summary']) {
-    await expect(form.getByLabel(label, { exact: true })).toHaveValue('')
+    await expect(form.getByRole('textbox', { name: label, exact: true })).toHaveValue('')
   }
   await form.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(form).toHaveCount(0)
@@ -195,4 +206,85 @@ test('company forms confirm before discarding changes or navigating away', async
   await page.getByRole('link', { name: 'Contacts', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible()
   expect(state.saves).toHaveLength(0)
+})
+
+test('company deletion requires confirmation and disables controls until complete', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  const company = state.companies[0]
+  await page.goto('/#companies')
+  const remove = page.getByRole('button', { name: 'Delete Company 1', exact: true })
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toBe('Delete company "Company 1"? This cannot be undone.')
+    await dialog.dismiss()
+  })
+  await remove.click()
+  await expect(remove).toBeEnabled()
+  await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toBeVisible()
+  expect(state.deletes).toHaveLength(0)
+  expect(state.lists).toEqual([0])
+  let release!: () => void
+  state.deleteWait = new Promise<void>((resolve) => { release = resolve })
+  try {
+    page.once('dialog', async (dialog) => { await dialog.accept() })
+    await remove.click()
+    await expect.poll(() => state.deletes.length).toBe(1)
+    for (const name of ['Add company', 'Previous', 'Next', 'Refresh', 'Edit Company 1', 'Edit Company 2', 'Delete Company 2', 'Deleting…']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeDisabled()
+    }
+    await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Company 26', exact: true })).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText('Company 1 deleted.')
+  await expect(page.getByRole('button', { name: 'Add company', exact: true })).toBeEnabled()
+  expect(state.lists).toEqual([0, 0])
+  expect(state.deletes).toEqual([{ id: company.company_id, csrf: 'csrf-test' }])
+})
+
+test('deleting the last company on a later page returns to the previous page', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  await page.goto('/#companies')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  page.once('dialog', async (dialog) => { await dialog.accept() })
+  await page.getByRole('button', { name: 'Delete Company 26', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Company 26', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('status')).toHaveText('Company 26 deleted.')
+  await expect(page.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  expect(state.lists).toEqual([0, 25, 0])
+  expect(state.deletes).toHaveLength(1)
+})
+
+test('failed company deletion preserves the list and allows retry into the empty state', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  state.companies = state.companies.slice(0, 1)
+  const company = state.companies[0]
+  state.deleteError = 'Database operation failed. Please try again.'
+  await page.goto('/#companies')
+  page.once('dialog', async (dialog) => { await dialog.accept() })
+  await page.getByRole('button', { name: 'Delete Company 1', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText(state.deleteError)
+  await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toBeVisible()
+  expect(state.lists).toEqual([0])
+  for (const name of ['Add company', 'Refresh', 'Edit Company 1', 'Delete Company 1']) {
+    await expect(page.getByRole('button', { name, exact: true })).toBeEnabled()
+  }
+  await page.getByRole('button', { name: 'Edit Company 1', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Delete Company 1', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  state.deleteError = ''
+  page.once('dialog', async (dialog) => { await dialog.accept() })
+  await page.getByRole('button', { name: 'Delete Company 1', exact: true }).click()
+  await expect(page.getByText('No companies yet.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('status')).toHaveText('Company 1 deleted.')
+  expect(state.lists).toEqual([0, 0])
+  expect(state.deletes).toEqual([
+    { id: company.company_id, csrf: 'csrf-test' },
+    { id: company.company_id, csrf: 'csrf-test' },
+  ])
 })

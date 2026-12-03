@@ -15,6 +15,7 @@ type Contact struct {
 	Name         *string   `json:"name"`
 	Email        *string   `json:"email"`
 	Organization *string   `json:"organization"`
+	CompanyID    *string   `json:"company_id"`
 	Role         *string   `json:"role"`
 	Context      *string   `json:"context"`
 	Status       string    `json:"status"`
@@ -126,7 +127,7 @@ func (s PostgresStore) Contacts(ctx context.Context, limit, offset int) ([]Conta
 		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id::text, name, email, organization, role, context, status, created_at
+		SELECT id::text, name, email, organization, company_id::text, role, context, status, created_at
 		FROM contacts WHERE account_id=$3 ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, limit, offset, accountID)
 	if err != nil {
 		return nil, err
@@ -144,7 +145,7 @@ func (s PostgresStore) SaveContact(ctx context.Context, id string, input Contact
 	query := `
 		INSERT INTO contacts (name, email, organization, role, context, status, account_id)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), $6, $7)
-		RETURNING id::text, name, email, organization, role, context, status, created_at`
+		RETURNING id::text, name, email, organization, company_id::text, role, context, status, created_at`
 	if id != "" {
 		args = append(args, id)
 		query = `
@@ -152,7 +153,7 @@ func (s PostgresStore) SaveContact(ctx context.Context, id string, input Contact
 				organization = NULLIF($3, ''), role = NULLIF($4, ''),
 				context = NULLIF($5, ''), status = $6
 			WHERE id = $8 AND account_id = $7
-			RETURNING id::text, name, email, organization, role, context, status, created_at`
+			RETURNING id::text, name, email, organization, company_id::text, role, context, status, created_at`
 	}
 	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
