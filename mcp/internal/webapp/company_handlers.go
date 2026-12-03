@@ -43,6 +43,26 @@ func (s *Server) handleCompany(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, company)
 }
 
+func (s *Server) handleCompanyContacts(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+	limit, offset, ok := pagination(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	items, err := s.store.CompanyContacts(ctx, id, limit+1, offset)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	page(w, items, limit, offset)
+}
+
 func validateCompanyInput(input CompanyInput) (CompanyInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.WebsiteURL = strings.TrimSpace(input.WebsiteURL)

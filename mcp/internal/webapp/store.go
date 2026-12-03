@@ -67,6 +67,7 @@ type Store interface {
 	DeleteWritingStyle(context.Context, string) error
 	Companies(context.Context, int, int) ([]Company, error)
 	Company(context.Context, string) (Company, error)
+	CompanyContacts(context.Context, string, int, int) ([]Contact, error)
 	CreateCompany(context.Context, CompanyInput) (Company, error)
 	UpdateCompany(context.Context, string, CompanyInput) (Company, error)
 	DeleteCompany(context.Context, string) error

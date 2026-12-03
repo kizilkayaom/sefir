@@ -44,6 +44,11 @@ type fakeStore struct {
 	companyLookupAccountID      string
 	companyLookupCalls          int
 	companyLookupDeadline       time.Time
+	companyContacts             []Contact
+	companyContactsID           string
+	companyContactsAccountID    string
+	companyContactsCalls        int
+	companyContactsDeadline     time.Time
 	writingStyle                WritingStyleProfile
 	writingStyleInput           writingstyle.Profile
 	writingStyleAccountID       string
@@ -110,6 +115,15 @@ func (f *fakeStore) Company(ctx context.Context, id string) (Company, error) {
 	f.companyLookupCalls++
 	f.companyLookupDeadline, _ = ctx.Deadline()
 	return f.company, f.err
+}
+
+func (f *fakeStore) CompanyContacts(ctx context.Context, id string, limit, offset int) ([]Contact, error) {
+	f.companyContactsID = id
+	f.companyContactsAccountID = contextAccount(ctx).ID
+	f.companyContactsCalls++
+	f.companyContactsDeadline, _ = ctx.Deadline()
+	f.limit, f.offset = limit, offset
+	return f.companyContacts, f.err
 }
 
 func (f *fakeStore) CreateCompany(ctx context.Context, input CompanyInput) (Company, error) {
