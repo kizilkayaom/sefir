@@ -7,6 +7,7 @@ const contact = {
   name: 'Alex Example',
   email: 'alex@example.com',
   organization: 'Example team',
+  company_id: null,
   role: 'Engineer',
   context: '',
   status: 'confirmed',
@@ -372,6 +373,7 @@ async function mockAPI(page: Page) {
       return reply({ ...contact, ...state.savedContact })
     }
     if (path === '/api/contacts') return reply({ items: state.contacts, has_more: false, offset: 0, next_offset: state.contacts.length })
+    if (path === '/api/companies') return reply({ items: [], has_more: false, offset: 0, next_offset: 0 })
     if (path === '/api/activity') return reply({ items: state.approved ? [delivery] : [], has_more: false, offset: 0, next_offset: 0 })
     if (path === '/api/settings/gmail') return reply({ connected: true, email: 'owner@example.com' })
     if (path === '/api/settings/gmail/connect') return reply({ url: 'http://127.0.0.1:4173/?gmail=connected#settings' })

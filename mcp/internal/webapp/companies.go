@@ -129,6 +129,40 @@ func (s PostgresStore) Company(
 	return company, nil
 }
 
+func (s PostgresStore) CompanyContacts(
+	ctx context.Context,
+	companyID string,
+	limit, offset int,
+) ([]Contact, error) {
+	accountID, err := contextAccountID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !uuidPattern.MatchString(companyID) {
+		return nil, errors.New("company ID must be a valid UUID")
+	}
+	if limit < 1 || limit > 101 || offset < 0 || offset > 1_000_000 {
+		return nil, errors.New("limit must be between 1 and 101 and offset between 0 and 1000000")
+	}
+	if _, err := s.Company(ctx, companyID); err != nil {
+		return nil, err
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT c.id::text, c.name, c.email, c.organization, c.company_id::text,
+			c.role, c.context, c.status, c.created_at
+		FROM contacts c
+		JOIN accounts a ON a.account_id=c.account_id
+		WHERE c.account_id=$1 AND c.company_id=$2
+			AND NOT a.legacy_reserved AND a.deletion_requested_at IS NULL
+		ORDER BY c.created_at DESC, c.id DESC
+		LIMIT $3 OFFSET $4`, accountID, companyID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Contact])
+}
+
 func (s PostgresStore) UpdateCompany(
 	ctx context.Context,
 	companyID string,

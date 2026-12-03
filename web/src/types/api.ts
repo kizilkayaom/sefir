@@ -84,6 +84,7 @@ export type Contact = {
   name: string | null
   email: string | null
   organization: string | null
+  company_id: string | null
   role: string | null
   context: string | null
   status: 'proposed' | 'confirmed'
@@ -94,6 +95,7 @@ export type ContactInput = {
   name: string
   email: string
   organization: string
+  company_id: string
   role: string
   context: string
   status: 'proposed' | 'confirmed'

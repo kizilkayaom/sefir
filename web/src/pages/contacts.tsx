@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 
+import { CompanyPicker } from '@/components/company-picker'
 import { PageControls } from '@/components/page-controls'
 import { Button } from '@/components/ui/button'
 import { useResource } from '@/hooks/use-resource'
 import { api, errorMessage } from '@/lib/api'
 import type { Contact, ContactInput, Page } from '@/types/api'
 
-const blank: ContactInput = { name: '', email: '', organization: '', role: '', context: '', status: 'proposed' }
+const blank: ContactInput = { name: '', email: '', organization: '', company_id: '', role: '', context: '', status: 'proposed' }
 
 export function ContactsPage({ onDraft }: { onDraft: (contact: Contact) => void }) {
   const [offset, setOffset] = useState(0)
@@ -22,7 +23,7 @@ export function ContactsPage({ onDraft }: { onDraft: (contact: Contact) => void 
     setEditing(contact)
     setForm({
       name: contact.name ?? '', email: contact.email ?? '', organization: contact.organization ?? '',
-      role: contact.role ?? '', context: contact.context ?? '', status: contact.status,
+      company_id: contact.company_id ?? '', role: contact.role ?? '', context: contact.context ?? '', status: contact.status,
     })
     setError('')
     setNotice('')
@@ -74,15 +75,20 @@ export function ContactsPage({ onDraft }: { onDraft: (contact: Contact) => void 
             ))}
           </ul>
         </section>
-        <form onSubmit={save} className="space-y-4 rounded-xl border bg-card p-6">
+        <form aria-label={editing ? 'Edit contact' : 'Add contact'} onSubmit={save} className="min-w-0 space-y-4 rounded-xl border bg-card p-6">
           <h2 className="text-xl font-semibold">{editing ? 'Edit contact' : 'Add contact'}</h2>
-          <fieldset disabled={busy} className="space-y-4">
+          <fieldset disabled={busy} className="min-w-0 space-y-4">
             {(['name', 'email', 'organization', 'role'] as const).map((field) => (
               <label key={field} className="block text-sm font-medium capitalize">
                 {field.charAt(0).toUpperCase() + field.slice(1)}
                 <input className="field mt-1" type={field === 'email' ? 'email' : 'text'} required={field === 'name'} maxLength={field === 'name' ? 200 : field === 'email' ? 254 : 300} value={form[field]} onChange={(event) => setForm({ ...form, [field]: event.target.value })} />
               </label>
             ))}
+            <CompanyPicker
+              value={form.company_id}
+              onChange={(companyID) => setForm({ ...form, company_id: companyID })}
+              disabled={busy}
+            />
             <label className="block text-sm font-medium">Context
               <textarea className="field mt-1 min-h-28" maxLength={10000} value={form.context} onChange={(event) => setForm({ ...form, context: event.target.value })} />
             </label>
