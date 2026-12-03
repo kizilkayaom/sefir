@@ -2,13 +2,17 @@ package webapp
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kizilkayaom/sefir/mcp/internal/catalogue"
 	"github.com/kizilkayaom/sefir/mcp/internal/writingstyle"
 )
+
+var ErrCompanyUnavailable = errors.New("company is unavailable")
 
 type Contact struct {
 	ID           string    `json:"id"`
@@ -23,12 +27,13 @@ type Contact struct {
 }
 
 type ContactInput struct {
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Organization string `json:"organization"`
-	Role         string `json:"role"`
-	Context      string `json:"context"`
-	Status       string `json:"status"`
+	Name         string  `json:"name"`
+	Email        string  `json:"email"`
+	Organization string  `json:"organization"`
+	CompanyID    *string `json:"company_id"`
+	Role         string  `json:"role"`
+	Context      string  `json:"context"`
+	Status       string  `json:"status"`
 }
 
 type Activity struct {
@@ -141,26 +146,39 @@ func (s PostgresStore) SaveContact(ctx context.Context, id string, input Contact
 	if err != nil {
 		return Contact{}, err
 	}
-	args := []any{input.Name, input.Email, input.Organization, input.Role, input.Context, input.Status, accountID}
+	args := []any{input.Name, input.Email, input.Organization, input.Role, input.Context, input.Status, accountID, input.CompanyID}
 	query := `
-		INSERT INTO contacts (name, email, organization, role, context, status, account_id)
-		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), $6, $7)
+		INSERT INTO contacts (name, email, organization, role, context, status, account_id, company_id)
+		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), $6, $7, NULLIF($8::text, '')::uuid)
 		RETURNING id::text, name, email, organization, company_id::text, role, context, status, created_at`
 	if id != "" {
 		args = append(args, id)
 		query = `
 			UPDATE contacts SET name = $1, email = NULLIF($2, ''),
 				organization = NULLIF($3, ''), role = NULLIF($4, ''),
-				context = NULLIF($5, ''), status = $6
-			WHERE id = $8 AND account_id = $7
+				context = NULLIF($5, ''), status = $6,
+				company_id = CASE
+					WHEN $8::text IS NULL THEN company_id
+					ELSE NULLIF($8::text, '')::uuid
+				END
+			WHERE id = $9 AND account_id = $7
 			RETURNING id::text, name, email, organization, company_id::text, role, context, status, created_at`
 	}
 	rows, err := s.Pool.Query(ctx, query, args...)
+	var saved Contact
+	if err == nil {
+		defer rows.Close()
+		saved, err = pgx.CollectOneRow(rows, pgx.RowToStructByName[Contact])
+	}
 	if err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23503" &&
+			pgError.ConstraintName == "contacts_account_company_fkey" {
+			return Contact{}, ErrCompanyUnavailable
+		}
 		return Contact{}, err
 	}
-	defer rows.Close()
-	return pgx.CollectOneRow(rows, pgx.RowToStructByName[Contact])
+	return saved, nil
 }
 
 const activityColumns = `

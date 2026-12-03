@@ -28,6 +28,7 @@ type fakeStore struct {
 	err                         error
 	activity                    *Activity
 	saved                       ContactInput
+	contactSaveCalls            int
 	draftInput                  catalogue.CreateDraftInput
 	editInput                   catalogue.EditDraftInput
 	editID                      string
@@ -138,6 +139,7 @@ func (f *fakeStore) DeleteCompany(ctx context.Context, id string) error {
 
 func (f *fakeStore) SaveContact(_ context.Context, _ string, input ContactInput) (Contact, error) {
 	f.saved = input
+	f.contactSaveCalls++
 	return Contact{ID: testID, Name: &input.Name, Status: input.Status}, f.err
 }
 func (f *fakeStore) ConfirmedContact(context.Context, string) (catalogue.Contact, error) {

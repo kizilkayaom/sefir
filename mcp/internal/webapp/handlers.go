@@ -94,10 +94,22 @@ func (s *Server) handleSaveContact(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "Enter a valid email address without a display name")
 		return
 	}
+	if input.CompanyID != nil {
+		companyID := strings.TrimSpace(*input.CompanyID)
+		if companyID != "" && !uuidPattern.MatchString(companyID) {
+			fail(w, http.StatusUnprocessableEntity, "A company UUID is required")
+			return
+		}
+		input.CompanyID = &companyID
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	contact, err := s.store.SaveContact(ctx, id, input)
 	if err != nil {
+		if errors.Is(err, ErrCompanyUnavailable) {
+			fail(w, http.StatusUnprocessableEntity, "The selected company is unavailable")
+			return
+		}
 		storeError(w, err)
 		return
 	}
