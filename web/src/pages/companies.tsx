@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { CompanyContacts } from '@/components/company-contacts'
 import { CompanyForm } from '@/components/company-form'
 import { PageControls } from '@/components/page-controls'
 import { Button } from '@/components/ui/button'
@@ -14,10 +15,17 @@ export function CompaniesPage() {
   const [notice, setNotice] = useState('')
   const [deletingID, setDeletingID] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  const [expandedCompanyID, setExpandedCompanyID] = useState<string | null>(null)
   const busy = editor !== null || deletingID !== null
+
+  function refreshCompanies() {
+    setExpandedCompanyID(null)
+    companies.reload()
+  }
 
   function startEditing(company: Company | null) {
     if (busy) return
+    setExpandedCompanyID(null)
     setNotice('')
     setDeleteError('')
     setEditor({ company })
@@ -25,6 +33,7 @@ export function CompaniesPage() {
 
   async function remove(company: Company) {
     if (busy || !window.confirm(`Delete company "${company.name}"? This cannot be undone.`)) return
+    setExpandedCompanyID(null)
     setNotice('')
     setDeleteError('')
     setDeletingID(company.company_id)
@@ -66,12 +75,21 @@ export function CompaniesPage() {
           />
         </div>
       )}
-      <PageControls offset={offset} hasMore={companies.data?.has_more ?? false} loading={companies.loading || busy} onPage={setOffset} onRefresh={companies.reload} />
+      <PageControls
+        offset={offset}
+        hasMore={companies.data?.has_more ?? false}
+        loading={companies.loading || busy}
+        onPage={(nextOffset) => {
+          setExpandedCompanyID(null)
+          setOffset(nextOffset)
+        }}
+        onRefresh={refreshCompanies}
+      />
       {companies.loading && <p role="status">Loading companies…</p>}
       {companies.error && (
         <div role="alert" className="space-y-3">
           <p className="text-destructive">{companies.error}</p>
-          <Button variant="outline" disabled={busy} onClick={companies.reload}>Retry</Button>
+          <Button variant="outline" disabled={busy} onClick={refreshCompanies}>Retry</Button>
         </div>
       )}
       {companies.data?.items.length === 0 && (
@@ -103,11 +121,25 @@ export function CompaniesPage() {
             </dl>
             {company.summary && <p className="whitespace-pre-wrap break-words text-sm">{company.summary}</p>}
             <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                aria-expanded={expandedCompanyID === company.company_id}
+                onClick={() => setExpandedCompanyID((current) =>
+                  current === company.company_id ? null : company.company_id,
+                )}
+              >
+                {expandedCompanyID === company.company_id ? 'Hide contacts' : 'Show contacts'}
+              </Button>
               <Button variant="outline" disabled={busy} onClick={() => startEditing(company)}>Edit {company.name}</Button>
               <Button variant="destructive" disabled={busy} onClick={() => remove(company)}>
                 {deletingID === company.company_id ? 'Deleting…' : `Delete ${company.name}`}
               </Button>
             </div>
+            {expandedCompanyID === company.company_id && (
+              <CompanyContacts key={company.company_id} companyID={company.company_id} />
+            )}
           </li>
         ))}
       </ul>
