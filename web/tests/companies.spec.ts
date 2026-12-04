@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-import type { Company, CompanyInput } from '../src/types/api'
+import type { Company, CompanyInput, Contact } from '../src/types/api'
 
 async function mockCompaniesAPI(page: Page) {
   const state = {
@@ -16,6 +16,11 @@ async function mockCompaniesAPI(page: Page) {
       updated_at: '2026-12-02T09:00:00Z',
     })),
     lists: [] as number[],
+    companyContacts: [] as Contact[],
+    contactRequests: [] as { companyID: string, limit: number, offset: number }[],
+    finishedContactRequests: [] as string[],
+    contactError: '',
+    contactWait: null as Promise<void> | null,
     saves: [] as { method: string, id: string | null, input: CompanyInput, csrf: string | undefined }[],
     saveError: '',
     saveWait: null as Promise<void> | null,
@@ -41,6 +46,20 @@ async function mockCompaniesAPI(page: Page) {
         items: state.companies.slice(offset, offset + limit), offset,
         next_offset: offset + limit, has_more: offset + limit < state.companies.length,
       })
+    }
+    const contactsMatch = /^\/api\/companies\/([^/]+)\/contacts$/.exec(url.pathname)
+    if (contactsMatch && request.method() === 'GET') {
+      const companyID = contactsMatch[1]
+      const limit = Number(url.searchParams.get('limit'))
+      const offset = Number(url.searchParams.get('offset'))
+      state.contactRequests.push({ companyID, limit, offset })
+      if (state.contactWait) await state.contactWait
+      if (state.contactError) return reply({ error: state.contactError }, 503)
+      const contacts = state.companyContacts.filter((contact) => contact.company_id === companyID)
+      const items = contacts.slice(offset, offset + limit)
+      await reply({ items, offset, next_offset: offset + items.length, has_more: offset + limit < contacts.length })
+      state.finishedContactRequests.push(companyID)
+      return
     }
     const update = /^\/api\/companies\/([^/]+)$/.exec(url.pathname)
     if (update && request.method() === 'DELETE') {
@@ -287,4 +306,240 @@ test('failed company deletion preserves the list and allows retry into the empty
     { id: company.company_id, csrf: 'csrf-test' },
     { id: company.company_id, csrf: 'csrf-test' },
   ])
+})
+
+test('company contacts load only when opened and switching companies replaces the panel', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  const [firstCompany, secondCompany] = state.companies
+  state.companyContacts = [
+    {
+      id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Alex Example', email: 'alex@example.com',
+      organization: null, company_id: firstCompany.company_id, role: 'Engineer', context: null,
+      status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+    },
+    {
+      id: 'bbbbbbbb-1111-4111-8111-111111111111', name: null, email: 'nameless@example.com',
+      organization: null, company_id: firstCompany.company_id, role: null, context: null,
+      status: 'proposed', created_at: '2026-12-04T09:00:00Z',
+    },
+    {
+      id: 'cccccccc-1111-4111-8111-111111111111', name: null, email: null,
+      organization: null, company_id: firstCompany.company_id, role: null, context: null,
+      status: 'proposed', created_at: '2026-12-04T09:00:00Z',
+    },
+    {
+      id: 'dddddddd-1111-4111-8111-111111111111', name: 'Blair Example', email: 'blair@example.com',
+      organization: null, company_id: secondCompany.company_id, role: 'Recruiter', context: null,
+      status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+    },
+  ]
+  await page.goto('/#companies')
+  const firstCard = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: firstCompany.name, exact: true }),
+  })
+  const secondCard = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: secondCompany.name, exact: true }),
+  })
+  const panel = page.getByRole('region', { name: 'Linked contacts' })
+  await expect(firstCard).toBeVisible()
+  await expect(secondCard).toBeVisible()
+  await expect(panel).toHaveCount(0)
+  expect(state.contactRequests).toEqual([])
+  await firstCard.getByRole('button', { name: 'Show contacts', exact: true }).click()
+  await expect(firstCard.getByRole('button', { name: 'Hide contacts', exact: true })).toHaveAttribute('aria-expanded', 'true')
+  await expect(firstCard.getByRole('region', { name: 'Linked contacts' })).toBeVisible()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Alex Example', 'nameless@example.com', 'Unnamed contact'])
+  const namedContact = panel.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: 'Alex Example', exact: true }),
+  })
+  for (const text of ['alex@example.com', 'Engineer', 'Confirmed']) {
+    await expect(namedContact.getByText(text, { exact: true })).toBeVisible()
+  }
+  await expect(panel.getByText('Proposed', { exact: true })).toHaveCount(2)
+  expect(state.contactRequests).toEqual([{ companyID: firstCompany.company_id, limit: 25, offset: 0 }])
+  await secondCard.getByRole('button', { name: 'Show contacts', exact: true }).click()
+  await expect(firstCard.getByRole('button', { name: 'Show contacts', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  await expect(firstCard.getByRole('region', { name: 'Linked contacts' })).toHaveCount(0)
+  await expect(secondCard.getByRole('button', { name: 'Hide contacts', exact: true })).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel).toHaveCount(1)
+  await expect(secondCard.getByRole('region', { name: 'Linked contacts' })).toBeVisible()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Blair Example'])
+  for (const text of ['blair@example.com', 'Recruiter', 'Confirmed']) {
+    await expect(panel.getByText(text, { exact: true })).toBeVisible()
+  }
+  expect(state.contactRequests).toEqual([
+    { companyID: firstCompany.company_id, limit: 25, offset: 0 },
+    { companyID: secondCompany.company_id, limit: 25, offset: 0 },
+  ])
+  await secondCard.getByRole('button', { name: 'Hide contacts', exact: true }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(secondCard.getByRole('button', { name: 'Show contacts', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  expect(state.contactRequests).toHaveLength(2)
+  expect(state.lists).toEqual([0])
+})
+
+test('company contacts paginate and refresh without changing the company list page', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  const company = state.companies[0]
+  state.companyContacts = Array.from({ length: 26 }, (_, index): Contact => ({
+    id: `${String(index + 1).padStart(8, '0')}-2222-4222-8222-222222222222`,
+    name: `Contact ${index + 1}`, email: `contact-${index + 1}@example.com`,
+    organization: null, company_id: company.company_id, role: null, context: null,
+    status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+  }))
+  const firstPageNames = Array.from({ length: 25 }, (_, index) => `Contact ${index + 1}`)
+  await page.goto('/#companies')
+  const card = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: company.name, exact: true }),
+  })
+  const panel = page.getByRole('region', { name: 'Linked contacts' })
+  await card.getByRole('button', { name: 'Show contacts', exact: true }).click()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(firstPageNames)
+  await expect(panel.getByText('Page 1', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Contact 26'])
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  state.companyContacts[25].name = 'Updated contact 26'
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Updated contact 26'])
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  state.companyContacts = state.companyContacts.slice(0, 25)
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(panel.getByText('No contacts on this page.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('No linked contacts yet.', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveCount(0)
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  await panel.getByRole('button', { name: 'Previous', exact: true }).click()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(firstPageNames)
+  await expect(panel.getByText('Page 1', { exact: true })).toBeVisible()
+  await expect(panel.getByText('No contacts on this page.', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  expect(state.contactRequests).toEqual([0, 25, 25, 25, 0].map((offset) => ({ companyID: company.company_id, limit: 25, offset })))
+  expect(state.lists).toEqual([0])
+  await expect(page.getByRole('heading', { name: 'Company 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Company 26', exact: true })).toHaveCount(0)
+})
+
+test('company contacts distinguish loading and errors from empty results and allow retry', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  const company = state.companies[0]
+  state.companyContacts = [{
+    id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Alex Example', email: 'alex@example.com',
+    organization: null, company_id: company.company_id, role: 'Engineer', context: null,
+    status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+  }]
+  state.contactError = 'Database operation failed. Please try again.'
+  let release!: () => void
+  state.contactWait = new Promise<void>((resolve) => { release = resolve })
+  const card = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: company.name, exact: true }),
+  })
+  const panel = page.getByRole('region', { name: 'Linked contacts' })
+  try {
+    await page.goto('/#companies')
+    await card.getByRole('button', { name: 'Show contacts', exact: true }).click()
+    await expect.poll(() => state.contactRequests.length).toBe(1)
+    await expect(panel.getByRole('status')).toHaveText('Loading contacts…')
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    await expect(panel.getByRole('heading', { level: 4 })).toHaveCount(0)
+    for (const name of ['Previous', 'Next', 'Refresh']) {
+      await expect(panel.getByRole('button', { name, exact: true })).toBeDisabled()
+    }
+    for (const message of ['No linked contacts yet.', 'No contacts on this page.']) {
+      await expect(panel.getByText(message, { exact: true })).toHaveCount(0)
+    }
+  } finally {
+    state.contactWait = null
+    release()
+  }
+  await expect(panel.getByRole('alert')).toContainText(state.contactError)
+  await expect(panel.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveCount(0)
+  for (const message of ['No linked contacts yet.', 'No contacts on this page.']) {
+    await expect(panel.getByText(message, { exact: true })).toHaveCount(0)
+  }
+  state.contactError = ''
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Alex Example'])
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  state.companyContacts = []
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(panel.getByRole('status')).toHaveText('No linked contacts yet.')
+  await expect(panel.getByText('No contacts on this page.', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  expect(state.contactRequests).toEqual(Array.from({ length: 3 }, () => ({ companyID: company.company_id, limit: 25, offset: 0 })))
+  expect(state.lists).toEqual([0])
+})
+
+test('late company contact responses cannot replace the selected company', async ({ page }) => {
+  const state = await mockCompaniesAPI(page)
+  const [firstCompany, secondCompany] = state.companies
+  state.companyContacts = [
+    {
+      id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Delayed contact', email: 'delayed@example.com',
+      organization: null, company_id: firstCompany.company_id, role: 'Engineer', context: null,
+      status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+    },
+    {
+      id: 'bbbbbbbb-1111-4111-8111-111111111111', name: 'Current contact', email: 'current@example.com',
+      organization: null, company_id: secondCompany.company_id, role: 'Recruiter', context: null,
+      status: 'confirmed', created_at: '2026-12-04T09:00:00Z',
+    },
+  ]
+  let release!: () => void
+  state.contactWait = new Promise<void>((resolve) => { release = resolve })
+  const firstCard = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: firstCompany.name, exact: true }),
+  })
+  const secondCard = page.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: secondCompany.name, exact: true }),
+  })
+  const panel = page.getByRole('region', { name: 'Linked contacts' })
+  try {
+    await page.goto('/#companies')
+    await firstCard.getByRole('button', { name: 'Show contacts', exact: true }).click()
+    await expect.poll(() => state.contactRequests).toEqual([
+      { companyID: firstCompany.company_id, limit: 25, offset: 0 },
+    ])
+    await expect(panel.getByRole('status')).toHaveText('Loading contacts…')
+    expect(state.finishedContactRequests).toEqual([])
+    state.contactWait = null
+    await secondCard.getByRole('button', { name: 'Show contacts', exact: true }).click()
+    await expect(secondCard.getByRole('region', { name: 'Linked contacts' })).toBeVisible()
+    await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Current contact'])
+    await expect.poll(() => state.finishedContactRequests).toEqual([secondCompany.company_id])
+  } finally {
+    state.contactWait = null
+    release()
+  }
+  await expect.poll(() => state.finishedContactRequests).toEqual([secondCompany.company_id, firstCompany.company_id])
+  await expect(panel).toHaveCount(1)
+  await expect(secondCard.getByRole('region', { name: 'Linked contacts' })).toBeVisible()
+  await expect(panel.getByRole('heading', { level: 4 })).toHaveText(['Current contact'])
+  await expect(panel.getByText('current@example.com', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Delayed contact', exact: true })).toHaveCount(0)
+  await expect(firstCard.getByRole('region', { name: 'Linked contacts' })).toHaveCount(0)
+  await expect(firstCard.getByRole('button', { name: 'Show contacts', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  await expect(secondCard.getByRole('button', { name: 'Hide contacts', exact: true })).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(state.contactRequests).toEqual([
+    { companyID: firstCompany.company_id, limit: 25, offset: 0 },
+    { companyID: secondCompany.company_id, limit: 25, offset: 0 },
+  ])
+  expect(state.lists).toEqual([0])
 })
