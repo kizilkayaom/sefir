@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,112 @@ func TestParseCompanyResearchURLRejectsInvalidInput(t *testing.T) {
 			parsed, err := parseCompanyResearchURL(test.input)
 			if parsed != nil || err == nil || err.Error() != test.message {
 				t.Fatalf("unexpected validation result: URL=%v error=%v, want %q", parsed, err, test.message)
+			}
+		})
+	}
+}
+
+func TestIsPublicCompanyResearchIP(t *testing.T) {
+	for _, input := range []string{
+		"1.1.1.1",
+		"8.8.8.8",
+		"93.184.216.34",
+		"100.63.255.255",
+		"100.128.0.0",
+		"192.0.1.1",
+		"198.17.255.255",
+		"198.20.0.0",
+		"203.0.114.1",
+		"::ffff:1.1.1.1",
+		"::ffff:808:808",
+		"2001:200::1",
+		"2001:4860:4860::8888",
+		"2606:4700:4700::1111",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if !isPublicCompanyResearchIP(netip.MustParseAddr(input)) {
+				t.Fatalf("public address was rejected: %s", input)
+			}
+		})
+	}
+}
+
+func TestIsPublicCompanyResearchIPRejectsRestrictedAddresses(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+	}{
+		{name: "invalid address"},
+		{name: "IPv4 unspecified", input: "0.0.0.0"},
+		{name: "current network", input: "0.1.2.3"},
+		{name: "current network end", input: "0.255.255.255"},
+		{name: "private 10", input: "10.0.0.1"},
+		{name: "private 172", input: "172.16.0.1"},
+		{name: "private 192", input: "192.168.1.1"},
+		{name: "loopback", input: "127.0.0.1"},
+		{name: "loopback range", input: "127.255.255.254"},
+		{name: "link local", input: "169.254.1.1"},
+		{name: "cloud metadata", input: "169.254.169.254"},
+		{name: "shared space start", input: "100.64.0.0"},
+		{name: "shared space end", input: "100.127.255.255"},
+		{name: "protocol assignments start", input: "192.0.0.0"},
+		{name: "protocol assignments exception", input: "192.0.0.9"},
+		{name: "protocol assignments end", input: "192.0.0.255"},
+		{name: "documentation one start", input: "192.0.2.0"},
+		{name: "documentation one end", input: "192.0.2.255"},
+		{name: "relay range start", input: "192.88.99.0"},
+		{name: "relay range end", input: "192.88.99.255"},
+		{name: "benchmark range start", input: "198.18.0.0"},
+		{name: "benchmark range end", input: "198.19.255.255"},
+		{name: "documentation two start", input: "198.51.100.0"},
+		{name: "documentation two end", input: "198.51.100.255"},
+		{name: "documentation three start", input: "203.0.113.0"},
+		{name: "documentation three end", input: "203.0.113.255"},
+		{name: "IPv4 multicast", input: "224.0.0.1"},
+		{name: "reserved range start", input: "240.0.0.0"},
+		{name: "reserved range end", input: "255.255.255.254"},
+		{name: "broadcast", input: "255.255.255.255"},
+		{name: "mapped loopback", input: "::ffff:127.0.0.1"},
+		{name: "mapped private", input: "::ffff:10.0.0.1"},
+		{name: "mapped metadata", input: "::ffff:169.254.169.254"},
+		{name: "mapped shared space", input: "::ffff:100.64.0.1"},
+		{name: "mapped documentation", input: "::ffff:192.0.2.1"},
+		{name: "mapped reserved", input: "::ffff:240.0.0.1"},
+		{name: "IPv6 unspecified", input: "::"},
+		{name: "IPv6 loopback", input: "::1"},
+		{name: "IPv6 unique local", input: "fc00::1"},
+		{name: "IPv6 cloud metadata", input: "fd00:ec2::254"},
+		{name: "IPv6 link local", input: "fe80::1"},
+		{name: "IPv6 site local", input: "fec0::1"},
+		{name: "IPv6 multicast", input: "ff02::1"},
+		{name: "IPv4 compatible IPv6", input: "::127.0.0.1"},
+		{name: "NAT64", input: "64:ff9b::a00:1"},
+		{name: "local NAT64", input: "64:ff9b:1::a00:1"},
+		{name: "discard only", input: "100::1"},
+		{name: "dummy prefix", input: "100:0:0:1::1"},
+		{name: "IPv6 below allowed range", input: "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		{name: "IPv6 above allowed range", input: "4000::"},
+		{name: "segment routing", input: "5f00::1"},
+		{name: "IPv6 protocol assignments start", input: "2001::"},
+		{name: "IPv6 protocol assignments exception", input: "2001:1::1"},
+		{name: "IPv6 protocol assignments end", input: "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		{name: "IPv6 documentation start", input: "2001:db8::"},
+		{name: "IPv6 documentation end", input: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"},
+		{name: "6to4 start", input: "2002::"},
+		{name: "6to4 end", input: "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		{name: "IPv6 documentation two start", input: "3fff::"},
+		{name: "IPv6 documentation two end", input: "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"},
+		{name: "scoped link local", input: "fe80::1%eth0"},
+		{name: "scoped public IPv6", input: "2606:4700:4700::1111%eth0"},
+		{name: "scoped mapped public IPv4", input: "::ffff:1.1.1.1%eth0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var addr netip.Addr
+			if test.input != "" {
+				addr = netip.MustParseAddr(test.input)
+			}
+			if isPublicCompanyResearchIP(addr) {
+				t.Fatalf("restricted address was accepted: %v", addr)
 			}
 		})
 	}

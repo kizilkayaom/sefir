@@ -1,10 +1,40 @@
 package webapp
 
 import (
+	"context"
 	"errors"
+	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
+)
+
+type companyResearchDialer struct {
+	lookupIP func(context.Context, string, string) ([]netip.Addr, error)
+	dial     func(context.Context, string, string) (net.Conn, error)
+}
+
+var (
+	companyResearchIPv4Exclusions = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.88.99.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+	companyResearchIPv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
+	companyResearchIPv6Exclusions    = []netip.Prefix{
+		netip.MustParsePrefix("2001::/23"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("3fff::/20"),
+	}
 )
 
 func parseCompanyResearchURL(rawURL string) (*url.URL, error) {
@@ -39,4 +69,86 @@ func parseCompanyResearchURL(rawURL string) (*url.URL, error) {
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
 	return parsed, nil
+}
+
+func isPublicCompanyResearchIP(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	exclusions := companyResearchIPv4Exclusions
+	if addr.Is6() {
+		if !companyResearchIPv6GlobalUnicast.Contains(addr) {
+			return false
+		}
+		exclusions = companyResearchIPv6Exclusions
+	}
+	for _, prefix := range exclusions {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d companyResearchDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if network != "tcp" {
+		return nil, errors.New("Website connection must use TCP")
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" || (port != "80" && port != "443") {
+		return nil, errors.New("Website address must include a hostname and port 80 or 443")
+	}
+	var addresses []netip.Addr
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addresses = []netip.Addr{addr}
+	} else {
+		lookupIP := d.lookupIP
+		if lookupIP == nil {
+			lookupIP = net.DefaultResolver.LookupNetIP
+		}
+		addresses, err = lookupIP(ctx, "ip", host)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || len(addresses) == 0 {
+			return nil, errors.New("Could not resolve the website hostname")
+		}
+	}
+	for _, addr := range addresses {
+		if !isPublicCompanyResearchIP(addr) {
+			return nil, errors.New("Website address must be public")
+		}
+	}
+	dial := d.dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	for _, addr := range addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
+		if ctx.Err() != nil {
+			if conn != nil {
+				conn.Close()
+			}
+			return nil, ctx.Err()
+		}
+		if err == nil && conn != nil {
+			return conn, nil
+		}
+		if conn != nil {
+			conn.Close()
+		}
+	}
+	return nil, errors.New("Could not connect to the website")
 }
