@@ -1,10 +1,97 @@
 package webapp
 
 import (
+	"context"
+	"io"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
 )
+
+type companyResearchRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f companyResearchRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestFetchCompanyResearchPageSuccess(t *testing.T) {
+	const initialURL = "https://company.example/about?lang=en"
+	for _, test := range []struct {
+		name        string
+		contentType string
+		body        string
+		redirect    bool
+		wantURL     string
+	}{
+		{
+			name:        "HTML",
+			contentType: "text/html; charset=utf-8",
+			body:        "<html><body>Company information</body></html>",
+			wantURL:     initialURL,
+		},
+		{
+			name:        "XHTML",
+			contentType: "application/xhtml+xml; charset=utf-8",
+			body:        `<html xmlns="http://www.w3.org/1999/xhtml"><body>Company information</body></html>`,
+			wantURL:     initialURL,
+		},
+		{
+			name:        "redirect",
+			contentType: "text/html; charset=utf-8",
+			body:        "<html><body>Company profile</body></html>",
+			redirect:    true,
+			wantURL:     "https://company.example/company",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			type requestDetails struct {
+				method string
+				url    string
+				accept string
+			}
+			var requests []requestDetails
+			client := newCompanyResearchClient(companyResearchDialer{})
+			client.Transport = companyResearchRoundTripper(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, requestDetails{req.Method, req.URL.String(), req.Header.Get("Accept")})
+				if test.redirect && len(requests) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": []string{"/company"}},
+						Body:       io.NopCloser(strings.NewReader("")),
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        http.Header{"Content-Type": []string{test.contentType}},
+					Body:          io.NopCloser(strings.NewReader(test.body)),
+					ContentLength: int64(len(test.body)),
+					Request:       req,
+				}, nil
+			})
+			page, err := fetchCompanyResearchPage(context.Background(), client, initialURL+"#team")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.URL != test.wantURL || page.ContentType != test.contentType || string(page.Body) != test.body {
+				t.Fatalf("unexpected page: URL=%q content type=%q body=%q", page.URL, page.ContentType, page.Body)
+			}
+			wantURLs := []string{initialURL}
+			if test.redirect {
+				wantURLs = append(wantURLs, test.wantURL)
+			}
+			if len(requests) != len(wantURLs) {
+				t.Fatalf("unexpected request count: got %d, want %d", len(requests), len(wantURLs))
+			}
+			for i, request := range requests {
+				if request.method != http.MethodGet || request.url != wantURLs[i] || request.accept != "text/html, application/xhtml+xml" {
+					t.Fatalf("unexpected request %d: method=%s URL=%s Accept=%q", i+1, request.method, request.url, request.accept)
+				}
+			}
+		})
+	}
+}
 
 func TestParseCompanyResearchURL(t *testing.T) {
 	prefix := "https://example.com/"
