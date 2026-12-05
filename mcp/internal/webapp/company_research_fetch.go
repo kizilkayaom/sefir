@@ -3,6 +3,9 @@ package webapp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -11,6 +14,14 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+const maxCompanyResearchPageBytes = 2 * 1024 * 1024
+
+type companyResearchPage struct {
+	URL         string
+	ContentType string
+	Body        []byte
+}
 
 type companyResearchDialer struct {
 	lookupIP func(context.Context, string, string) ([]netip.Addr, error)
@@ -64,6 +75,74 @@ func newCompanyResearchClient(dialer companyResearchDialer) *http.Client {
 			return nil
 		},
 	}
+}
+
+func fetchCompanyResearchPage(ctx context.Context, client *http.Client, rawURL string) (companyResearchPage, error) {
+	parsed, err := parseCompanyResearchURL(rawURL)
+	if err != nil {
+		return companyResearchPage{}, err
+	}
+	if client == nil {
+		return companyResearchPage{}, errors.New("Website client is required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return companyResearchPage{}, errors.New("Could not create the website request")
+	}
+	req.Header.Set("Accept", "text/html, application/xhtml+xml")
+	response, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return companyResearchPage{}, ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) {
+			return companyResearchPage{}, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return companyResearchPage{}, context.DeadlineExceeded
+		}
+		return companyResearchPage{}, errors.New("Could not fetch the website")
+	}
+	defer response.Body.Close()
+	if err := ctx.Err(); err != nil {
+		return companyResearchPage{}, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return companyResearchPage{}, fmt.Errorf("Website returned HTTP %d", response.StatusCode)
+	}
+	contentType := response.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || (mediaType != "text/html" && mediaType != "application/xhtml+xml") {
+		return companyResearchPage{}, errors.New("Website must return an HTML page")
+	}
+	encoding := strings.TrimSpace(strings.Join(response.Header.Values("Content-Encoding"), ","))
+	if encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return companyResearchPage{}, errors.New("Website returned an unsupported content encoding")
+	}
+	if response.ContentLength > maxCompanyResearchPageBytes {
+		return companyResearchPage{}, errors.New("Website page must not exceed 2 MiB")
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxCompanyResearchPageBytes+1))
+	if ctx.Err() != nil {
+		return companyResearchPage{}, ctx.Err()
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return companyResearchPage{}, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return companyResearchPage{}, context.DeadlineExceeded
+		}
+		return companyResearchPage{}, errors.New("Could not read the website page")
+	}
+	if len(body) > maxCompanyResearchPageBytes {
+		return companyResearchPage{}, errors.New("Website page must not exceed 2 MiB")
+	}
+	return companyResearchPage{
+		URL:         response.Request.URL.String(),
+		ContentType: contentType,
+		Body:        body,
+	}, nil
 }
 
 func parseCompanyResearchURL(rawURL string) (*url.URL, error) {
