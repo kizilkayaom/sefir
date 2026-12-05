@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -36,6 +37,34 @@ var (
 		netip.MustParsePrefix("3fff::/20"),
 	}
 )
+
+func newCompanyResearchClient(dialer companyResearchDialer) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                  nil,
+			DialContext:            dialer.DialContext,
+			TLSHandshakeTimeout:    5 * time.Second,
+			ResponseHeaderTimeout:  5 * time.Second,
+			MaxResponseHeaderBytes: 64 * 1024,
+			DisableKeepAlives:      true,
+		},
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 3 {
+				return errors.New("Website must not redirect more than three times")
+			}
+			parsed, err := parseCompanyResearchURL(req.URL.String())
+			if err != nil {
+				return err
+			}
+			if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && parsed.Scheme == "http" {
+				return errors.New("Website must not redirect from HTTPS to HTTP")
+			}
+			req.URL = parsed
+			return nil
+		},
+	}
+}
 
 func parseCompanyResearchURL(rawURL string) (*url.URL, error) {
 	rawURL = strings.TrimSpace(rawURL)
