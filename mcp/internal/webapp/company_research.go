@@ -38,6 +38,58 @@ type SaveCompanyResearchInput struct {
 	Findings    []CompanyResearchFinding `json:"findings"`
 }
 
+func validateSaveCompanyResearchInput(input SaveCompanyResearchInput) error {
+	if input.RetrievedAt.IsZero() {
+		return errors.New("Research retrieval time is required")
+	}
+	if len(input.Findings) < 1 || len(input.Findings) > 20 {
+		return errors.New("Choose between 1 and 20 research findings to save")
+	}
+	for _, finding := range input.Findings {
+		if !utf8.ValidString(finding.Value) || strings.ContainsRune(finding.Value, '\x00') {
+			return errors.New("Research value contains invalid text")
+		}
+		if strings.TrimSpace(finding.Value) == "" {
+			return errors.New("Research value is required")
+		}
+		if utf8.RuneCountInString(finding.Value) > 1000 {
+			return errors.New("Research value must not exceed 1,000 characters")
+		}
+		if !utf8.ValidString(finding.Evidence) || strings.ContainsRune(finding.Evidence, '\x00') {
+			return errors.New("Research evidence contains invalid text")
+		}
+		if strings.TrimSpace(finding.Evidence) == "" {
+			return errors.New("Research evidence is required")
+		}
+		if utf8.RuneCountInString(finding.Evidence) > 500 {
+			return errors.New("Research evidence must not exceed 500 characters")
+		}
+		if len(finding.SourceURL) > 2048 {
+			return errors.New("Research source URL must not exceed 2,048 bytes")
+		}
+		if _, err := parseCompanyResearchURL(finding.SourceURL); err != nil {
+			return err
+		}
+		switch finding.Field {
+		case "sector":
+			if utf8.RuneCountInString(finding.Value) > 200 {
+				return errors.New("Research sector must not exceed 200 characters")
+			}
+		case "product", "summary":
+		case "contact_email":
+			if !validEmail(finding.Value) {
+				return errors.New("Research contact email must be a valid email address of at most 254 bytes")
+			}
+			if !containsCompleteCompanyEmail(finding.Evidence, finding.Value) {
+				return errors.New("Research evidence must contain the complete contact email address")
+			}
+		default:
+			return errors.New("Research field must be sector, product, summary, or contact_email")
+		}
+	}
+	return nil
+}
+
 func researchCompany(
 	ctx context.Context,
 	client *http.Client,
