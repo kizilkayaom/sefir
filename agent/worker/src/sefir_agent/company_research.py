@@ -1,5 +1,9 @@
 import json
 import os
+import re
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+from email.utils import parseaddr
 
 from google.adk.agents import LlmAgent
 from google.adk.models.lite_llm import LiteLlm
@@ -8,7 +12,7 @@ from google.genai import types
 from pydantic import ValidationError
 
 from sefir_agent.providers import resolve_provider
-from sefir_agent.schemas import CompanyResearchSuggestions
+from sefir_agent.schemas import CompanyResearchSuggestion, CompanyResearchSuggestions
 
 MAX_COMPANY_RESEARCH_TEXT_BYTES = 100_000
 MAX_COMPANY_RESEARCH_RESPONSE_BYTES = 1024 * 1024
@@ -22,8 +26,9 @@ def create_company_research_agent(provider_id: str | None = None) -> LlmAgent:
     - Return only a valid JSON object with exactly one field, findings, containing a list of at most 20 suggestions. Do not include Markdown fences or commentary.
     - Each suggestion must contain exactly field, value, and evidence. field must be sector, product, summary, or contact_email.
     - value must be a nonblank string of at most 1,000 characters. evidence must be a nonblank string of at most 500 characters.
+    - A sector value must not exceed 200 characters. A contact_email value must be one bare email address of at most 254 UTF-8 bytes, without a display name, carriage returns, or line breaks.
     - Every evidence string must be an exact, contiguous excerpt copied from page_text that directly supports the suggested value. Preserve the excerpt's wording, case, punctuation, and language. Do not paraphrase it or insert ellipses.
-    - Copy contact_email values exactly from their supporting evidence. Never guess addresses, construct them from names or domains, or change the recipient.
+    - Copy contact_email values exactly from their supporting evidence. The complete address must appear in both the evidence and page_text, not just as a substring inside a longer address. Never guess addresses, construct them from names or domains, or change the recipient.
     - Include only supported facts about the target company. Do not attribute facts about customers, partners, or other companies to it. Omit uncertain findings and unsupported claims.
     - Return {"findings": []} when the supplied text contains no supported company information.
     - Produce suggestions for human review. Never claim that anything has been saved, approved, or sent.
@@ -73,6 +78,69 @@ def build_company_research_message(
     )
 
 
+def _contains_complete_company_email(text: str, address: str) -> bool:
+    delimiters = '<>()[]{},;:"'
+    quoted_locals = iter(re.finditer(r'"(?:\\.|[^"\\])*"\s*@', text))
+    quoted = next(quoted_locals, None)
+    offset = 0
+    while (start := text.find(address, offset)) != -1:
+        offset = start + 1
+        while quoted is not None and quoted.end() <= start:
+            quoted = next(quoted_locals, None)
+        if quoted is not None and quoted.start() < start < quoted.end():
+            continue
+        if start > 0 and not (
+            text[start - 1].isspace() or text[start - 1] in delimiters
+        ):
+            continue
+
+        end = start + len(address)
+        while end < len(text) and text[end] in ".!?":
+            end += 1
+        if end < len(text) and not (text[end].isspace() or text[end] in delimiters):
+            continue
+        return True
+    return False
+
+
+def validate_company_research_finding(
+    finding: CompanyResearchSuggestion,
+    page_text: str,
+) -> None:
+    for text in (finding.value, finding.evidence):
+        if "\x00" in text:
+            raise RuntimeError("Agent returned invalid company research")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise RuntimeError("Agent returned invalid company research") from None
+
+    if finding.field == "sector" and len(finding.value) > 200:
+        raise RuntimeError("Agent returned invalid company research")
+    if finding.field != "contact_email":
+        return
+
+    value = finding.value
+    if len(value.encode("utf-8")) > 254 or "\r" in value or "\n" in value:
+        raise RuntimeError("Agent returned invalid company research")
+    try:
+        display_name, parsed_value = parseaddr(value, strict=True)
+        parsed_address = Address(addr_spec=value)
+    except (ValueError, HeaderParseError):
+        raise RuntimeError("Agent returned invalid company research") from None
+    if (
+        display_name
+        or parsed_value != value
+        or not parsed_address.username
+        or not parsed_address.domain
+    ):
+        raise RuntimeError("Agent returned invalid company research")
+    if not _contains_complete_company_email(
+        finding.evidence, value
+    ) or not _contains_complete_company_email(page_text, value):
+        raise RuntimeError("Agent returned invalid company research")
+
+
 def parse_company_research_response(
     response_text: str,
     page_text: str,
@@ -100,6 +168,7 @@ def parse_company_research_response(
             raise RuntimeError(
                 "Agent returned company research with unsupported evidence"
             )
+        validate_company_research_finding(finding, page_text)
     return suggestions
 
 

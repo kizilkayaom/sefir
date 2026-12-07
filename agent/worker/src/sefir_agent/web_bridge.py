@@ -156,6 +156,19 @@ async def dispatch(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             "preset_id": style_id,
             "preset_revision": style_revision,
         }
+    if action == "research_company":
+        from sefir_agent.company_research import research_company
+
+        try:
+            suggestions = await research_company(
+                company_name=payload["company_name"],
+                website_url=payload["website_url"],
+                page_text=payload["page_text"],
+                provider_id=payload.get("provider"),
+            )
+        except ProviderConfigurationError:
+            return {"error": "provider_unavailable"}
+        return suggestions.model_dump()
     if action not in {
         "approve",
         "status",

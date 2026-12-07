@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from sefir_agent.providers import ProviderConfigurationError
-from sefir_agent.schemas import CompanyResearchSuggestions
+from sefir_agent.schemas import CompanyResearchSuggestion, CompanyResearchSuggestions
 
 
 class CompanyResearchTests(unittest.IsolatedAsyncioTestCase):
@@ -411,6 +411,234 @@ class CompanyResearchTests(unittest.IsolatedAsyncioTestCase):
 
         self.model.assert_not_called()
         self.completion.assert_not_called()
+
+    def test_finding_text_and_sector_limits(self) -> None:
+        for field, length in (("sector", 200), ("product", 1000), ("summary", 1000)):
+            with self.subTest(field=field):
+                finding = CompanyResearchSuggestion(
+                    field=field,
+                    value="é" * length,
+                    evidence=self.reference["page_text"],
+                )
+                self.assertIsNone(
+                    self.research.validate_company_research_finding(
+                        finding, self.reference["page_text"]
+                    )
+                )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "^Agent returned invalid company research$"
+        ):
+            self.research.validate_company_research_finding(
+                CompanyResearchSuggestion(
+                    field="sector",
+                    value="é" * 201,
+                    evidence=self.reference["page_text"],
+                ),
+                self.reference["page_text"],
+            )
+
+    def test_finding_rejects_nul_and_invalid_utf8_without_exposing_details(
+        self,
+    ) -> None:
+        for field in ("value", "evidence"):
+            for text in ("private details\x00", "private details\ud800"):
+                with self.subTest(field=field, text=text):
+                    payload = {
+                        "field": "summary",
+                        "value": "Builds developer tools.",
+                        "evidence": self.reference["page_text"],
+                        field: text,
+                    }
+                    finding = CompanyResearchSuggestion.model_construct(**payload)
+                    with self.assertRaisesRegex(
+                        RuntimeError, "^Agent returned invalid company research$"
+                    ) as raised:
+                        self.research.validate_company_research_finding(
+                            finding, finding.evidence
+                        )
+
+                    formatted = "".join(traceback.format_exception(raised.exception))
+                    self.assertNotIn("private details", formatted)
+                    self.assertNotIn("UnicodeEncodeError", formatted)
+
+                    with self.assertRaisesRegex(
+                        RuntimeError, "^Agent returned invalid company research$"
+                    ):
+                        self.research.parse_company_research_response(
+                            json.dumps({"findings": [payload]}), finding.evidence
+                        )
+
+    def test_contact_email_accepts_bare_addresses(self) -> None:
+        for address in (
+            "sales@example.com",
+            "Sales.Team+jobs@example.co.uk",
+            "o'brien@example.com",
+            '"sales team"@example.com',
+            '"sales@example.com team"@other.example',
+            "sales@exämple.com",
+        ):
+            with self.subTest(address=address):
+                evidence = f"Contact <{address}>."
+                finding = CompanyResearchSuggestion(
+                    field="contact_email", value=address, evidence=evidence
+                )
+                self.assertIsNone(
+                    self.research.validate_company_research_finding(finding, evidence)
+                )
+
+    def test_contact_email_rejects_invalid_addresses(self) -> None:
+        for address in (
+            "sales",
+            "@example.com",
+            "sales@",
+            '""@example.com',
+            "Sales Team <sales@example.com>",
+            "<sales@example.com>",
+            "sales@example.com, other@example.com",
+            "sales(comment)@example.com",
+            "sales@\r\nexample.com",
+            "sales\n@example.com",
+            "sales\r@example.com",
+            ".sales@example.com",
+            "sales..team@example.com",
+            "sales@example..com",
+            "sales@example.com.",
+        ):
+            with self.subTest(address=address):
+                finding = CompanyResearchSuggestion(
+                    field="contact_email", value=address, evidence=address
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, "^Agent returned invalid company research$"
+                ) as raised:
+                    self.research.validate_company_research_finding(finding, address)
+
+                self.assertIsNone(raised.exception.__cause__)
+
+    def test_contact_email_length_counts_utf8_bytes(self) -> None:
+        for name, domain in (
+            ("ASCII", "b" * 63 + "." + "c" * 63 + "." + "d" * 61),
+            ("UTF-8", "é" * 31 + "." + "b" * 63 + "." + "c" * 62),
+        ):
+            address = "a" * 64 + "@" + domain
+            self.assertEqual(len(address.encode("utf-8")), 254)
+            for suffix, accepted in (("", True), ("x", False)):
+                with self.subTest(name=name, accepted=accepted):
+                    value = address + suffix
+                    finding = CompanyResearchSuggestion(
+                        field="contact_email", value=value, evidence=value
+                    )
+                    if accepted:
+                        self.assertIsNone(
+                            self.research.validate_company_research_finding(
+                                finding, value
+                            )
+                        )
+                    else:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "^Agent returned invalid company research$"
+                        ):
+                            self.research.validate_company_research_finding(
+                                finding, value
+                            )
+
+    def test_contact_email_requires_complete_address_in_evidence_and_page(self) -> None:
+        address = "sales@example.com"
+        for name, evidence, page_text, accepted in (
+            ("standalone", address, address, True),
+            ("prose punctuation", f"Email {address}.", f"Email {address}.", True),
+            ("angle brackets", f"<{address}>", f"Contact: <{address}>; support", True),
+            ("double quotes", f'"{address}"', f'Contact "{address}".', True),
+            ("line breaks", address, f"Email:\n{address}\nSupport", True),
+            ("comma separated", address, f"other@example.com,{address};", True),
+            (
+                "later complete occurrence",
+                address,
+                f"not-{address}. Actual: {address}.",
+                True,
+            ),
+            ("prefixed local part", address, f"not-{address}", False),
+            ("dotted local part", address, f"other.{address}", False),
+            ("plus tagged local part", address, f"other+{address}", False),
+            ("Unicode prefix", address, f"é{address}", False),
+            ("domain suffix", address, f"{address}.other", False),
+            ("domain continuation", address, f"{address}-other", False),
+            ("Unicode suffix", address, f"{address}é", False),
+            ("extra at sign", address, f"{address}@other.example", False),
+            ("quoted larger local part", address, f'"{address}"@other.example', False),
+            (
+                "embedded in quoted local part",
+                address,
+                f'"contact {address} for work"@other.example',
+                False,
+            ),
+            ("suffix after punctuation", address, f"{address}!other", False),
+            (
+                "evidence only contains longer address",
+                f"not-{address}",
+                f"not-{address}; actual: {address}",
+                False,
+            ),
+            (
+                "value absent from evidence",
+                "Contact us",
+                f"Contact us at {address}",
+                False,
+            ),
+            ("different case", address.upper(), address.upper(), False),
+        ):
+            with self.subTest(name=name):
+                payload = {
+                    "findings": [
+                        {
+                            "field": "contact_email",
+                            "value": address,
+                            "evidence": evidence,
+                        }
+                    ]
+                }
+                response = json.dumps(payload, ensure_ascii=False)
+                if not accepted:
+                    with self.assertRaisesRegex(
+                        RuntimeError, "^Agent returned invalid company research$"
+                    ):
+                        self.research.parse_company_research_response(
+                            response, page_text
+                        )
+                    continue
+
+                suggestions = self.research.parse_company_research_response(
+                    response, page_text
+                )
+                self.assertEqual(suggestions.model_dump(), payload)
+
+    def test_response_rejects_all_findings_if_a_field_is_invalid(self) -> None:
+        supported = {
+            "field": "product",
+            "value": "Developer tools",
+            "evidence": self.reference["page_text"],
+        }
+        for field, value in (
+            ("sector", "s" * 201),
+            ("summary", "private details\x00"),
+            ("contact_email", "guessed@example.com"),
+        ):
+            invalid = {
+                "field": field,
+                "value": value,
+                "evidence": self.reference["page_text"],
+            }
+            for findings in ([supported, invalid], [invalid, supported]):
+                with (
+                    self.subTest(field=field, invalid_first=findings[0] is invalid),
+                    self.assertRaisesRegex(
+                        RuntimeError, "^Agent returned invalid company research$"
+                    ),
+                ):
+                    self.research.parse_company_research_response(
+                        json.dumps({"findings": findings}), self.reference["page_text"]
+                    )
 
     def research_event(self, *texts, final=True):
         return SimpleNamespace(

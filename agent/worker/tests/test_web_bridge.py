@@ -1047,6 +1047,20 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "language": "en",
             "content": "Use short sentences.\n\n    Preserve indentation.\n",
         }
+        self.research_payload = {
+            "company_name": "Example Tools",
+            "website_url": "https://company.example/about",
+            "page_text": "We build developer tools.\nİstanbul is our home.",
+        }
+        self.research_suggestions = {
+            "findings": [
+                {
+                    "field": "product",
+                    "value": "developer tools",
+                    "evidence": "We build developer tools.",
+                }
+            ]
+        }
 
     async def test_catalog_does_not_contact_a_model_or_temporal(self) -> None:
         with (
@@ -1548,4 +1562,174 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
                         **expected_arguments,
                     )
                     self.assertEqual(payload, original)
+        connect.assert_not_awaited()
+
+    async def test_research_passes_inputs_and_provider_without_temporal(self) -> None:
+        research = AsyncMock(
+            return_value=SimpleNamespace(model_dump=lambda: self.research_suggestions)
+        )
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for provider in ("cohere", "anthropic", "openai", "openrouter"):
+                with self.subTest(provider=provider):
+                    research.reset_mock()
+                    payload = {**self.research_payload, "provider": provider}
+                    original = deepcopy(payload)
+
+                    result = await dispatch("research_company", payload)
+
+                    self.assertEqual(result, self.research_suggestions)
+                    research.assert_awaited_once_with(
+                        **self.research_payload, provider_id=provider
+                    )
+                    self.assertEqual(payload, original)
+        connect.assert_not_awaited()
+
+    async def test_research_without_provider_uses_default(self) -> None:
+        research = AsyncMock(
+            return_value=SimpleNamespace(model_dump=lambda: self.research_suggestions)
+        )
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for options in ({}, {"provider": None}):
+                with self.subTest(options=options):
+                    research.reset_mock()
+
+                    result = await dispatch(
+                        "research_company", {**self.research_payload, **options}
+                    )
+
+                    self.assertEqual(result, self.research_suggestions)
+                    research.assert_awaited_once_with(
+                        **self.research_payload, provider_id=None
+                    )
+        connect.assert_not_awaited()
+
+    async def test_research_returns_empty_findings(self) -> None:
+        research = AsyncMock(
+            return_value=SimpleNamespace(model_dump=lambda: {"findings": []})
+        )
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            result = await dispatch("research_company", self.research_payload)
+
+        self.assertEqual(result, {"findings": []})
+        research.assert_awaited_once_with(**self.research_payload, provider_id=None)
+        connect.assert_not_awaited()
+
+    async def test_research_provider_configuration_errors_are_sanitized(self) -> None:
+        research = AsyncMock(side_effect=ProviderConfigurationError("private details"))
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            result = await dispatch(
+                "research_company", {**self.research_payload, "provider": "openai"}
+            )
+
+        self.assertEqual(result, {"error": "provider_unavailable"})
+        research.assert_awaited_once_with(**self.research_payload, provider_id="openai")
+        connect.assert_not_awaited()
+
+    async def test_research_other_errors_propagate(self) -> None:
+        research = AsyncMock()
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for error in (
+                ValueError("invalid input"),
+                TypeError("invalid type"),
+                RuntimeError("invalid research response"),
+                OSError("provider connection failed"),
+            ):
+                with self.subTest(error=type(error).__name__):
+                    research.reset_mock()
+                    research.side_effect = error
+
+                    with self.assertRaises(type(error)) as raised:
+                        await dispatch("research_company", self.research_payload)
+
+                    self.assertIs(raised.exception, error)
+                    research.assert_awaited_once_with(
+                        **self.research_payload, provider_id=None
+                    )
+        connect.assert_not_awaited()
+
+    async def test_research_missing_fields_never_reach_researcher(self) -> None:
+        research = AsyncMock()
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "sefir_agent.company_research": SimpleNamespace(
+                        research_company=research
+                    )
+                },
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for field in self.research_payload:
+                with self.subTest(field=field):
+                    payload = {**self.research_payload}
+                    del payload[field]
+
+                    with self.assertRaises(KeyError) as raised:
+                        await dispatch("research_company", payload)
+
+                    self.assertEqual(raised.exception.args, (field,))
+        research.assert_not_awaited()
         connect.assert_not_awaited()
