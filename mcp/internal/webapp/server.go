@@ -40,6 +40,7 @@ type Server struct {
 	origin         *url.URL
 	store          Store
 	bridge         Bridge
+	researchClient *http.Client
 	gmail          Gmail
 	mu             sync.Mutex
 	accounts       Accounts
@@ -83,6 +84,7 @@ func New(config Config, store Store, bridge Bridge, gmail Gmail) (*Server, error
 	config.Password = ""
 	return &Server{
 		config: config, origin: origin, store: store, bridge: bridge, gmail: gmail, accounts: config.Accounts,
+		researchClient: newCompanyResearchClient(companyResearchDialer{}),
 		sessions:       make(map[string]session),
 		loginRate:      rate.NewLimiter(rate.Every(10*time.Second), 5),
 		generating:     make(chan struct{}, 1),
@@ -138,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/companies", s.protect(s.handleCompanies))
 	mux.HandleFunc("GET /api/companies/{id}", s.protect(s.handleCompany))
 	mux.HandleFunc("GET /api/companies/{id}/contacts", s.protect(s.handleCompanyContacts))
+	mux.HandleFunc("POST /api/companies/{id}/research", s.protect(s.handleResearchCompany))
 	mux.HandleFunc("POST /api/companies", s.protect(s.handleCreateCompany))
 	mux.HandleFunc("PUT /api/companies/{id}", s.protect(s.handleUpdateCompany))
 	mux.HandleFunc("DELETE /api/companies/{id}", s.protect(s.handleDeleteCompany))
