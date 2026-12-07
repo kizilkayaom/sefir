@@ -79,6 +79,19 @@ export type CompanyInput = {
   summary: string
 }
 
+export type CompanyResearchFinding = {
+  field: 'sector' | 'product' | 'summary' | 'contact_email'
+  value: string
+  source_url: string
+  evidence: string
+}
+
+export type CompanyResearchResult = {
+  website_url: string
+  retrieved_at: string
+  findings: CompanyResearchFinding[]
+}
+
 export type Contact = {
   id: string
   name: string | null

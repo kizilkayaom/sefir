@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { CompanyContacts } from '@/components/company-contacts'
 import { CompanyForm } from '@/components/company-form'
+import { CompanyResearch } from '@/components/company-research'
 import { PageControls } from '@/components/page-controls'
 import { Button } from '@/components/ui/button'
 import { useResource } from '@/hooks/use-resource'
@@ -16,9 +17,11 @@ export function CompaniesPage() {
   const [deletingID, setDeletingID] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
   const [expandedCompanyID, setExpandedCompanyID] = useState<string | null>(null)
-  const busy = editor !== null || deletingID !== null
+  const [researchTarget, setResearchTarget] = useState<Company | null>(null)
+  const busy = editor !== null || deletingID !== null || researchTarget !== null
 
   function refreshCompanies() {
+    if (busy) return
     setExpandedCompanyID(null)
     companies.reload()
   }
@@ -29,6 +32,14 @@ export function CompaniesPage() {
     setNotice('')
     setDeleteError('')
     setEditor({ company })
+  }
+
+  function startResearch(company: Company) {
+    if (busy || !company.website_url?.trim()) return
+    setExpandedCompanyID(null)
+    setNotice('')
+    setDeleteError('')
+    setResearchTarget(company)
   }
 
   async function remove(company: Company) {
@@ -80,6 +91,7 @@ export function CompaniesPage() {
         hasMore={companies.data?.has_more ?? false}
         loading={companies.loading || busy}
         onPage={(nextOffset) => {
+          if (busy) return
           setExpandedCompanyID(null)
           setOffset(nextOffset)
         }}
@@ -133,10 +145,23 @@ export function CompaniesPage() {
                 {expandedCompanyID === company.company_id ? 'Hide contacts' : 'Show contacts'}
               </Button>
               <Button variant="outline" disabled={busy} onClick={() => startEditing(company)}>Edit {company.name}</Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !company.website_url?.trim()}
+                aria-expanded={researchTarget?.company_id === company.company_id}
+                onClick={() => startResearch(company)}
+              >
+                Research website
+              </Button>
               <Button variant="destructive" disabled={busy} onClick={() => remove(company)}>
                 {deletingID === company.company_id ? 'Deleting…' : `Delete ${company.name}`}
               </Button>
             </div>
+            {!company.website_url?.trim() && <p className="text-sm text-muted-foreground">Add a website to research this company.</p>}
+            {researchTarget?.company_id === company.company_id && (
+              <CompanyResearch key={company.company_id} company={researchTarget} onClose={() => setResearchTarget(null)} />
+            )}
             {expandedCompanyID === company.company_id && (
               <CompanyContacts key={company.company_id} companyID={company.company_id} />
             )}
