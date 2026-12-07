@@ -544,3 +544,220 @@ func TestPostgresSaveCompanyResearchConcurrentSaves(t *testing.T) {
 		})
 	}
 }
+
+func TestCompanyResearchFindingsRequiresAccount(t *testing.T) {
+	store := PostgresStore{}
+	for _, ctx := range []context.Context{
+		context.Background(),
+		withAccount(context.Background(), Account{ID: "not-a-uuid"}),
+	} {
+		findings, err := store.CompanyResearchFindings(ctx, testID, 25, 0)
+		if err == nil || findings != nil {
+			t.Fatalf("invalid account returned findings=%+v error=%v", findings, err)
+		}
+	}
+}
+
+func TestCompanyResearchFindingsRejectsInvalidCompanyID(t *testing.T) {
+	store := PostgresStore{}
+	ctx := withAccount(context.Background(), Account{ID: testID})
+	for _, id := range []string{"", "not-a-uuid", " " + testID, testID + " ", testID + "extra", testID + "\x00"} {
+		findings, err := store.CompanyResearchFindings(ctx, id, 25, 0)
+		if err == nil || findings != nil {
+			t.Fatalf("invalid company ID %q returned findings=%+v error=%v", id, findings, err)
+		}
+	}
+}
+
+func TestCompanyResearchFindingsRejectsInvalidPagination(t *testing.T) {
+	store := PostgresStore{}
+	ctx := withAccount(context.Background(), Account{ID: testID})
+	for _, test := range []struct {
+		limit  int
+		offset int
+	}{
+		{0, 0}, {-1, 0}, {102, 0}, {1, -1}, {1, 1_000_001},
+	} {
+		findings, err := store.CompanyResearchFindings(ctx, testID, test.limit, test.offset)
+		if err == nil || findings != nil {
+			t.Fatalf("invalid limit=%d offset=%d returned findings=%+v error=%v", test.limit, test.offset, findings, err)
+		}
+	}
+}
+
+func TestPostgresCompanyResearchFindings(t *testing.T) {
+	pool := accountTestPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, query := range []string{
+		"CREATE TEMP TABLE companies (LIKE public.companies INCLUDING ALL)",
+		"ALTER TABLE pg_temp.companies ADD FOREIGN KEY (account_id) REFERENCES pg_temp.accounts(account_id) ON DELETE CASCADE",
+		"CREATE TEMP TABLE company_research_findings (LIKE public.company_research_findings INCLUDING ALL)",
+		"ALTER TABLE pg_temp.company_research_findings ADD FOREIGN KEY (account_id, company_id) REFERENCES pg_temp.companies(account_id, company_id) ON DELETE CASCADE",
+	} {
+		if _, err := pool.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts := make(map[string]string)
+	for _, name := range []string{"owner", "other", "reserved", "deleting"} {
+		var accountID string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO accounts (username, legacy_reserved, deletion_requested_at)
+			VALUES ($1, $2, CASE WHEN $3::boolean THEN now() ELSE NULL END)
+			RETURNING account_id::text`, name, name == "reserved", name == "deleting").Scan(&accountID); err != nil {
+			t.Fatal(err)
+		}
+		accounts[name] = accountID
+	}
+	companies := make(map[string]string)
+	for _, seed := range []struct{ name, account string }{
+		{"primary", "owner"}, {"second", "owner"}, {"empty", "owner"}, {"other", "other"},
+		{"reserved", "reserved"}, {"deleting", "deleting"},
+	} {
+		var companyID string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO companies (account_id, name) VALUES ($1, $2)
+			RETURNING company_id::text`, accounts[seed.account], seed.name).Scan(&companyID); err != nil {
+			t.Fatal(err)
+		}
+		companies[seed.name] = companyID
+	}
+	created := time.Date(2026, 12, 8, 9, 0, 0, 123456000, time.UTC)
+	want := make(map[string]SavedCompanyResearchFinding)
+	for i, seed := range []struct {
+		name, account, company, id, field string
+		createdAt                         time.Time
+	}{
+		{"second", "owner", "primary", "10000000-0000-4000-8000-000000000001", "product", created},
+		{"old", "owner", "primary", "f0000000-0000-4000-8000-000000000001", "sector", created.Add(-time.Hour)},
+		{"first", "owner", "primary", "20000000-0000-4000-8000-000000000001", "summary", created},
+		{"different company", "owner", "second", "30000000-0000-4000-8000-000000000001", "contact_email", created.Add(time.Hour)},
+		{"other", "other", "other", "40000000-0000-4000-8000-000000000001", "product", created.Add(time.Hour)},
+		{"reserved", "reserved", "reserved", "50000000-0000-4000-8000-000000000001", "product", created},
+		{"deleting", "deleting", "deleting", "60000000-0000-4000-8000-000000000001", "product", created},
+	} {
+		finding := SavedCompanyResearchFinding{
+			FindingID: seed.id, CompanyID: companies[seed.company], Field: seed.field,
+			Value:       " Tools in İstanbul: " + seed.name + " \n",
+			SourceURL:   "https://company.example/" + seed.company + "/about",
+			Evidence:    " We build tools in İstanbul.\nFinding: " + seed.name + ".\t",
+			RetrievedAt: created.Add(-time.Duration(i+2) * time.Hour),
+			CreatedAt:   seed.createdAt,
+		}
+		if seed.field == "contact_email" {
+			finding.Value = "hello@company.example"
+			finding.Evidence = " Contact <hello@company.example>. "
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO company_research_findings (
+				finding_id, account_id, company_id, field, value, source_url,
+				evidence, retrieved_at, created_at
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			finding.FindingID, accounts[seed.account], finding.CompanyID, finding.Field,
+			finding.Value, finding.SourceURL, finding.Evidence, finding.RetrievedAt, finding.CreatedAt,
+		); err != nil {
+			t.Fatal(err)
+		}
+		want[seed.name] = finding
+	}
+	store := PostgresStore{Pool: pool}
+	accounts["missing"], companies["missing"] = testID, testID
+	for _, test := range []struct {
+		name, account, company string
+		limit, offset          int
+		want                   []string
+		wantErr                error
+	}{
+		{name: "all company findings", account: "owner", company: "primary", limit: 25, want: []string{"first", "second", "old"}},
+		{name: "first page", account: "owner", company: "primary", limit: 2, want: []string{"first", "second"}},
+		{name: "next page", account: "owner", company: "primary", limit: 2, offset: 2, want: []string{"old"}},
+		{name: "single row", account: "owner", company: "primary", limit: 1, offset: 1, want: []string{"second"}},
+		{name: "past last page", account: "owner", company: "primary", limit: 25, offset: 3},
+		{name: "maximum offset", account: "owner", company: "primary", limit: 1, offset: 1_000_000},
+		{name: "empty company", account: "owner", company: "empty", limit: 25},
+		{name: "second company", account: "owner", company: "second", limit: 25, want: []string{"different company"}},
+		{name: "other account", account: "other", company: "other", limit: 25, want: []string{"other"}},
+		{name: "foreign company", account: "owner", company: "other", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "other cannot read owner company", account: "other", company: "primary", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "foreign empty company", account: "other", company: "empty", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "missing company", account: "owner", company: "missing", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "missing account", account: "missing", company: "primary", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "reserved account", account: "reserved", company: "reserved", limit: 25, wantErr: pgx.ErrNoRows},
+		{name: "deleting account", account: "deleting", company: "deleting", limit: 25, wantErr: pgx.ErrNoRows},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			findings, err := store.CompanyResearchFindings(
+				withAccount(ctx, Account{ID: accounts[test.account]}), companies[test.company], test.limit, test.offset,
+			)
+			if !errors.Is(err, test.wantErr) || len(findings) != len(test.want) {
+				t.Fatalf("listed %d findings, want %d: error=%v want=%v", len(findings), len(test.want), err, test.wantErr)
+			}
+			if test.wantErr != nil && findings != nil {
+				t.Fatalf("rejected lookup returned findings: %+v", findings)
+			}
+			for i, name := range test.want {
+				got, expected := findings[i], want[name]
+				if got.FindingID != expected.FindingID || got.CompanyID != expected.CompanyID ||
+					got.Field != expected.Field || got.Value != expected.Value || got.SourceURL != expected.SourceURL ||
+					got.Evidence != expected.Evidence || !got.RetrievedAt.Equal(expected.RetrievedAt) || !got.CreatedAt.Equal(expected.CreatedAt) {
+					t.Fatalf("finding %d fields or order changed: got=%+v want=%+v", i, got, expected)
+				}
+			}
+		})
+	}
+	ownerCtx := withAccount(ctx, Account{ID: accounts["owner"]})
+	t.Run("maximum limit includes the extra pagination row", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO company_research_findings (
+				finding_id, account_id, company_id, field, value, source_url,
+				evidence, retrieved_at, created_at
+			)
+			SELECT ('80000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+				$1::uuid, $2::uuid, 'product', 'Extra ' || n, 'https://company.example/about',
+				'We build developer tools.', $3::timestamptz, $4::timestamptz
+			FROM generate_series(1, 99) AS n`, accounts["owner"], companies["primary"],
+			created.Add(-3*time.Hour), created.Add(-2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		first, err := store.CompanyResearchFindings(ownerCtx, companies["primary"], 101, 0)
+		if err != nil || len(first) != 101 {
+			t.Fatalf("first page: %d findings, %v", len(first), err)
+		}
+		last, err := store.CompanyResearchFindings(ownerCtx, companies["primary"], 101, 101)
+		if err != nil || len(last) != 1 {
+			t.Fatalf("last page: %d findings, %v", len(last), err)
+		}
+		leading := []string{want["first"].FindingID, want["second"].FindingID, want["old"].FindingID}
+		for i, finding := range append(first, last...) {
+			var expectedID string
+			if i < len(leading) {
+				expectedID = leading[i]
+			} else {
+				expectedID = fmt.Sprintf("80000000-0000-4000-8000-%012d", 102-i)
+			}
+			if finding.FindingID != expectedID || finding.CompanyID != companies["primary"] {
+				t.Fatalf("finding %d was duplicated, skipped, or reordered across pages: got=%+v want=%s", i, finding, expectedID)
+			}
+		}
+	})
+	t.Run("deleted company is unavailable", func(t *testing.T) {
+		if err := store.DeleteCompany(ownerCtx, companies["primary"]); err != nil {
+			t.Fatal(err)
+		}
+		findings, err := store.CompanyResearchFindings(ownerCtx, companies["primary"], 25, 0)
+		if !errors.Is(err, pgx.ErrNoRows) || findings != nil {
+			t.Fatalf("deleted company lookup: findings=%+v error=%v", findings, err)
+		}
+	})
+	t.Run("stale account context cannot expose findings", func(t *testing.T) {
+		if err := (PostgresAccounts{Pool: pool}).RequestDeletion(ctx, accounts["owner"]); err != nil {
+			t.Fatal(err)
+		}
+		findings, err := store.CompanyResearchFindings(ownerCtx, companies["second"], 25, 0)
+		if !errors.Is(err, pgx.ErrNoRows) || findings != nil {
+			t.Fatalf("deleting account lookup: findings=%+v error=%v", findings, err)
+		}
+	})
+}

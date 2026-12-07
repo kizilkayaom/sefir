@@ -82,3 +82,37 @@ func (s PostgresStore) SaveCompanyResearch(
 	}
 	return saved, nil
 }
+
+func (s PostgresStore) CompanyResearchFindings(
+	ctx context.Context,
+	companyID string,
+	limit, offset int,
+) ([]SavedCompanyResearchFinding, error) {
+	accountID, err := contextAccountID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !uuidPattern.MatchString(companyID) {
+		return nil, errors.New("company ID must be a valid UUID")
+	}
+	if limit < 1 || limit > 101 || offset < 0 || offset > 1_000_000 {
+		return nil, errors.New("limit must be between 1 and 101 and offset between 0 and 1000000")
+	}
+	if _, err := s.Company(ctx, companyID); err != nil {
+		return nil, err
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT f.finding_id::text, f.company_id::text, f.field, f.value,
+			f.source_url, f.evidence, f.retrieved_at, f.created_at
+		FROM company_research_findings f
+		JOIN accounts a ON a.account_id=f.account_id
+		WHERE f.account_id=$1 AND f.company_id=$2
+			AND NOT a.legacy_reserved AND a.deletion_requested_at IS NULL
+		ORDER BY f.created_at DESC, f.finding_id DESC
+		LIMIT $3 OFFSET $4`, accountID, companyID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return pgx.CollectRows(rows, pgx.RowToStructByName[SavedCompanyResearchFinding])
+}
