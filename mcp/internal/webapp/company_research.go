@@ -22,6 +22,22 @@ type CompanyResearchResult struct {
 	Findings    []CompanyResearchFinding `json:"findings"`
 }
 
+type SavedCompanyResearchFinding struct {
+	FindingID   string    `json:"finding_id"`
+	CompanyID   string    `json:"company_id"`
+	Field       string    `json:"field"`
+	Value       string    `json:"value"`
+	SourceURL   string    `json:"source_url"`
+	Evidence    string    `json:"evidence"`
+	RetrievedAt time.Time `json:"retrieved_at"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type SaveCompanyResearchInput struct {
+	RetrievedAt time.Time                `json:"retrieved_at"`
+	Findings    []CompanyResearchFinding `json:"findings"`
+}
+
 func researchCompany(
 	ctx context.Context,
 	client *http.Client,
