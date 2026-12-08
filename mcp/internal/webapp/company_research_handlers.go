@@ -56,6 +56,26 @@ func (s *Server) handleSaveCompanyResearch(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"items": saved})
 }
 
+func (s *Server) handleDeleteCompanyResearchFinding(w http.ResponseWriter, r *http.Request) {
+	companyID := r.PathValue("id")
+	if !uuidPattern.MatchString(companyID) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+	findingID := r.PathValue("finding_id")
+	if !uuidPattern.MatchString(findingID) {
+		fail(w, http.StatusBadRequest, "A finding UUID is required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.store.DeleteCompanyResearchFinding(ctx, companyID, findingID); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 func (s *Server) handleResearchCompany(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		return

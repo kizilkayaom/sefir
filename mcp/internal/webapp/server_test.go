@@ -60,6 +60,11 @@ type fakeStore struct {
 	researchSaveAccountID       string
 	researchSaveCalls           int
 	researchSaveDeadline        time.Time
+	researchDeleteCompanyID     string
+	researchDeleteFindingID     string
+	researchDeleteAccountID     string
+	researchDeleteCalls         int
+	researchDeleteDeadline      time.Time
 	writingStyle                WritingStyleProfile
 	writingStyleInput           writingstyle.Profile
 	writingStyleAccountID       string
@@ -153,6 +158,15 @@ func (f *fakeStore) SaveCompanyResearch(ctx context.Context, id string, input Sa
 	f.researchSaveCalls++
 	f.researchSaveDeadline, _ = ctx.Deadline()
 	return f.savedCompanyResearch, f.err
+}
+
+func (f *fakeStore) DeleteCompanyResearchFinding(ctx context.Context, companyID, findingID string) error {
+	f.researchDeleteCompanyID = companyID
+	f.researchDeleteFindingID = findingID
+	f.researchDeleteAccountID = contextAccount(ctx).ID
+	f.researchDeleteCalls++
+	f.researchDeleteDeadline, _ = ctx.Deadline()
+	return f.err
 }
 
 func (f *fakeStore) CreateCompany(ctx context.Context, input CompanyInput) (Company, error) {

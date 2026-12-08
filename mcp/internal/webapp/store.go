@@ -70,6 +70,7 @@ type Store interface {
 	CompanyContacts(context.Context, string, int, int) ([]Contact, error)
 	CompanyResearchFindings(context.Context, string, int, int) ([]SavedCompanyResearchFinding, error)
 	SaveCompanyResearch(context.Context, string, SaveCompanyResearchInput) ([]SavedCompanyResearchFinding, error)
+	DeleteCompanyResearchFinding(context.Context, string, string) error
 	CreateCompany(context.Context, CompanyInput) (Company, error)
 	UpdateCompany(context.Context, string, CompanyInput) (Company, error)
 	DeleteCompany(context.Context, string) error
