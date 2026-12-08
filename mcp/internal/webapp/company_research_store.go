@@ -116,3 +116,32 @@ func (s PostgresStore) CompanyResearchFindings(
 	defer rows.Close()
 	return pgx.CollectRows(rows, pgx.RowToStructByName[SavedCompanyResearchFinding])
 }
+
+func (s PostgresStore) DeleteCompanyResearchFinding(
+	ctx context.Context,
+	companyID, findingID string,
+) error {
+	accountID, err := contextAccountID(ctx)
+	if err != nil {
+		return err
+	}
+	if !uuidPattern.MatchString(companyID) {
+		return errors.New("company ID must be a valid UUID")
+	}
+	if !uuidPattern.MatchString(findingID) {
+		return errors.New("finding ID must be a valid UUID")
+	}
+	result, err := s.Pool.Exec(ctx, `
+		DELETE FROM company_research_findings AS f
+		USING accounts AS a
+		WHERE f.account_id=$1 AND f.company_id=$2 AND f.finding_id=$3
+			AND a.account_id=f.account_id
+			AND NOT a.legacy_reserved AND a.deletion_requested_at IS NULL`, accountID, companyID, findingID)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}

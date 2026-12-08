@@ -49,6 +49,17 @@ type fakeStore struct {
 	companyContactsAccountID    string
 	companyContactsCalls        int
 	companyContactsDeadline     time.Time
+	companyFindings             []SavedCompanyResearchFinding
+	companyFindingsID           string
+	companyFindingsAccountID    string
+	companyFindingsCalls        int
+	companyFindingsDeadline     time.Time
+	savedCompanyResearch        []SavedCompanyResearchFinding
+	researchSaveCompanyID       string
+	researchSaveInput           SaveCompanyResearchInput
+	researchSaveAccountID       string
+	researchSaveCalls           int
+	researchSaveDeadline        time.Time
 	writingStyle                WritingStyleProfile
 	writingStyleInput           writingstyle.Profile
 	writingStyleAccountID       string
@@ -124,6 +135,24 @@ func (f *fakeStore) CompanyContacts(ctx context.Context, id string, limit, offse
 	f.companyContactsDeadline, _ = ctx.Deadline()
 	f.limit, f.offset = limit, offset
 	return f.companyContacts, f.err
+}
+
+func (f *fakeStore) CompanyResearchFindings(ctx context.Context, id string, limit, offset int) ([]SavedCompanyResearchFinding, error) {
+	f.companyFindingsID = id
+	f.companyFindingsAccountID = contextAccount(ctx).ID
+	f.companyFindingsCalls++
+	f.companyFindingsDeadline, _ = ctx.Deadline()
+	f.limit, f.offset = limit, offset
+	return f.companyFindings, f.err
+}
+
+func (f *fakeStore) SaveCompanyResearch(ctx context.Context, id string, input SaveCompanyResearchInput) ([]SavedCompanyResearchFinding, error) {
+	f.researchSaveCompanyID = id
+	f.researchSaveInput = input
+	f.researchSaveAccountID = contextAccount(ctx).ID
+	f.researchSaveCalls++
+	f.researchSaveDeadline, _ = ctx.Deadline()
+	return f.savedCompanyResearch, f.err
 }
 
 func (f *fakeStore) CreateCompany(ctx context.Context, input CompanyInput) (Company, error) {

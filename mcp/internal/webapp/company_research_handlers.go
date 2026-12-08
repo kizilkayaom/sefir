@@ -8,6 +8,54 @@ import (
 	"time"
 )
 
+func (s *Server) handleCompanyResearchFindings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+	limit, offset, ok := pagination(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	items, err := s.store.CompanyResearchFindings(ctx, id, limit+1, offset)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	page(w, items, limit, offset)
+}
+
+func (s *Server) handleSaveCompanyResearch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "A company UUID is required")
+		return
+	}
+	var input *SaveCompanyResearchInput
+	if !decode(w, r, &input) {
+		return
+	}
+	if input == nil {
+		fail(w, http.StatusBadRequest, "Expected one JSON object")
+		return
+	}
+	if err := validateSaveCompanyResearchInput(*input); err != nil {
+		fail(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	saved, err := s.store.SaveCompanyResearch(ctx, id, *input)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": saved})
+}
+
 func (s *Server) handleResearchCompany(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		return

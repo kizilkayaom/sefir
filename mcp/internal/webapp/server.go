@@ -141,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/companies/{id}", s.protect(s.handleCompany))
 	mux.HandleFunc("GET /api/companies/{id}/contacts", s.protect(s.handleCompanyContacts))
 	mux.HandleFunc("POST /api/companies/{id}/research", s.protect(s.handleResearchCompany))
+	mux.HandleFunc("GET /api/companies/{id}/research/findings", s.protect(s.handleCompanyResearchFindings))
+	mux.HandleFunc("POST /api/companies/{id}/research/findings", s.protect(s.handleSaveCompanyResearch))
 	mux.HandleFunc("POST /api/companies", s.protect(s.handleCreateCompany))
 	mux.HandleFunc("PUT /api/companies/{id}", s.protect(s.handleUpdateCompany))
 	mux.HandleFunc("DELETE /api/companies/{id}", s.protect(s.handleDeleteCompany))
