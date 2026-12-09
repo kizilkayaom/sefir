@@ -86,6 +86,13 @@ export type CompanyResearchFinding = {
   evidence: string
 }
 
+export type SavedCompanyResearchFinding = CompanyResearchFinding & {
+  finding_id: string
+  company_id: string
+  retrieved_at: string
+  created_at: string
+}
+
 export type CompanyResearchResult = {
   website_url: string
   retrieved_at: string

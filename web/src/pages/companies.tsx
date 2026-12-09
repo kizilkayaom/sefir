@@ -4,6 +4,7 @@ import { CompanyContacts } from '@/components/company-contacts'
 import { CompanyForm } from '@/components/company-form'
 import { CompanyResearch } from '@/components/company-research'
 import { PageControls } from '@/components/page-controls'
+import { SavedCompanyResearch } from '@/components/saved-company-research'
 import { Button } from '@/components/ui/button'
 import { useResource } from '@/hooks/use-resource'
 import { api, errorMessage } from '@/lib/api'
@@ -17,18 +18,21 @@ export function CompaniesPage() {
   const [deletingID, setDeletingID] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
   const [expandedCompanyID, setExpandedCompanyID] = useState<string | null>(null)
+  const [savedResearchCompanyID, setSavedResearchCompanyID] = useState<string | null>(null)
   const [researchTarget, setResearchTarget] = useState<Company | null>(null)
   const busy = editor !== null || deletingID !== null || researchTarget !== null
 
   function refreshCompanies() {
     if (busy) return
     setExpandedCompanyID(null)
+    setSavedResearchCompanyID(null)
     companies.reload()
   }
 
   function startEditing(company: Company | null) {
     if (busy) return
     setExpandedCompanyID(null)
+    setSavedResearchCompanyID(null)
     setNotice('')
     setDeleteError('')
     setEditor({ company })
@@ -37,6 +41,7 @@ export function CompaniesPage() {
   function startResearch(company: Company) {
     if (busy || !company.website_url?.trim()) return
     setExpandedCompanyID(null)
+    setSavedResearchCompanyID(null)
     setNotice('')
     setDeleteError('')
     setResearchTarget(company)
@@ -45,6 +50,7 @@ export function CompaniesPage() {
   async function remove(company: Company) {
     if (busy || !window.confirm(`Delete company "${company.name}"? This cannot be undone.`)) return
     setExpandedCompanyID(null)
+    setSavedResearchCompanyID(null)
     setNotice('')
     setDeleteError('')
     setDeletingID(company.company_id)
@@ -93,6 +99,7 @@ export function CompaniesPage() {
         onPage={(nextOffset) => {
           if (busy) return
           setExpandedCompanyID(null)
+          setSavedResearchCompanyID(null)
           setOffset(nextOffset)
         }}
         onRefresh={refreshCompanies}
@@ -138,11 +145,30 @@ export function CompaniesPage() {
                 variant="outline"
                 disabled={busy}
                 aria-expanded={expandedCompanyID === company.company_id}
-                onClick={() => setExpandedCompanyID((current) =>
-                  current === company.company_id ? null : company.company_id,
-                )}
+                onClick={() => {
+                  if (busy) return
+                  setSavedResearchCompanyID(null)
+                  setExpandedCompanyID((current) =>
+                    current === company.company_id ? null : company.company_id,
+                  )
+                }}
               >
                 {expandedCompanyID === company.company_id ? 'Hide contacts' : 'Show contacts'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                aria-expanded={savedResearchCompanyID === company.company_id}
+                onClick={() => {
+                  if (busy) return
+                  setExpandedCompanyID(null)
+                  setSavedResearchCompanyID((current) =>
+                    current === company.company_id ? null : company.company_id,
+                  )
+                }}
+              >
+                {savedResearchCompanyID === company.company_id ? 'Hide saved research' : 'Show saved research'}
               </Button>
               <Button variant="outline" disabled={busy} onClick={() => startEditing(company)}>Edit {company.name}</Button>
               <Button
@@ -164,6 +190,9 @@ export function CompaniesPage() {
             )}
             {expandedCompanyID === company.company_id && (
               <CompanyContacts key={company.company_id} companyID={company.company_id} />
+            )}
+            {savedResearchCompanyID === company.company_id && (
+              <SavedCompanyResearch key={company.company_id} companyID={company.company_id} />
             )}
           </li>
         ))}
