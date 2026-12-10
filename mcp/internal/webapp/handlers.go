@@ -198,6 +198,14 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		expectedPresetID = "custom:" + profile.ProfileID
 		expectedRevision = profile.Revision
 	}
+	companyContext, err := s.draftCompanyContext(ctx, contact.CompanyID)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if companyContext != nil {
+		payload["company_context"] = companyContext
+	}
 	result, err := s.bridge.Call(ctx, "generate", payload)
 	if err != nil {
 		fail(w, http.StatusBadGateway, "Draft generation failed. Check the selected AI provider's key, model access, and usage limits, then try again.")

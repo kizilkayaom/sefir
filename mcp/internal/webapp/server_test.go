@@ -29,7 +29,9 @@ type fakeStore struct {
 	activity                    *Activity
 	saved                       ContactInput
 	contactSaveCalls            int
+	confirmedContact            *catalogue.Contact
 	draftInput                  catalogue.CreateDraftInput
+	draftCreateCalls            int
 	editInput                   catalogue.EditDraftInput
 	editID                      string
 	editVersion                 int
@@ -44,6 +46,7 @@ type fakeStore struct {
 	companyLookupAccountID      string
 	companyLookupCalls          int
 	companyLookupDeadline       time.Time
+	companyLookupErr            error
 	companyContacts             []Contact
 	companyContactsID           string
 	companyContactsAccountID    string
@@ -54,6 +57,7 @@ type fakeStore struct {
 	companyFindingsAccountID    string
 	companyFindingsCalls        int
 	companyFindingsDeadline     time.Time
+	companyFindingsErr          error
 	savedCompanyResearch        []SavedCompanyResearchFinding
 	researchSaveCompanyID       string
 	researchSaveInput           SaveCompanyResearchInput
@@ -130,6 +134,9 @@ func (f *fakeStore) Company(ctx context.Context, id string) (Company, error) {
 	f.companyLookupAccountID = contextAccount(ctx).ID
 	f.companyLookupCalls++
 	f.companyLookupDeadline, _ = ctx.Deadline()
+	if f.companyLookupErr != nil {
+		return Company{}, f.companyLookupErr
+	}
 	return f.company, f.err
 }
 
@@ -148,6 +155,9 @@ func (f *fakeStore) CompanyResearchFindings(ctx context.Context, id string, limi
 	f.companyFindingsCalls++
 	f.companyFindingsDeadline, _ = ctx.Deadline()
 	f.limit, f.offset = limit, offset
+	if f.companyFindingsErr != nil {
+		return nil, f.companyFindingsErr
+	}
 	return f.companyFindings, f.err
 }
 
@@ -200,11 +210,15 @@ func (f *fakeStore) SaveContact(_ context.Context, _ string, input ContactInput)
 	return Contact{ID: testID, Name: &input.Name, Status: input.Status}, f.err
 }
 func (f *fakeStore) ConfirmedContact(context.Context, string) (catalogue.Contact, error) {
+	if f.confirmedContact != nil {
+		return *f.confirmedContact, f.err
+	}
 	name := "Test contact"
 	return catalogue.Contact{ID: testID, Name: &name}, f.err
 }
 func (f *fakeStore) CreateDraft(_ context.Context, input catalogue.CreateDraftInput) (catalogue.Draft, error) {
 	f.draftInput = input
+	f.draftCreateCalls++
 	return f.draft, f.err
 }
 func (f *fakeStore) SaveDraftVersion(_ context.Context, id string, version int, input catalogue.EditDraftInput) (catalogue.Draft, error) {
