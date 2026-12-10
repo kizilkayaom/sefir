@@ -15,6 +15,18 @@ function savedResearch(companyID: string, input: ResearchSaveInput, firstID = 1)
   }))
 }
 
+function makeSavedFindings(companyID: string, count: number, firstID = 1): SavedCompanyResearchFinding[] {
+  return savedResearch(companyID, {
+    retrieved_at: '2026-12-07T09:30:00Z',
+    findings: Array.from({ length: count }, (_, index) => ({
+      field: 'summary',
+      value: 'Finding ' + (firstID + index),
+      source_url: 'https://company.example/about',
+      evidence: 'Supporting evidence for finding ' + (firstID + index) + '.',
+    })),
+  }, firstID)
+}
+
 async function mockResearchAPI(page: Page) {
   const source = 'https://company.example/about'
   let nextFindingID = 1
@@ -63,7 +75,18 @@ async function mockResearchAPI(page: Page) {
     saveWait: null as Promise<void> | null,
     saveResponse: undefined as unknown,
     saveFinished: [] as string[],
+    companyListRequests: [] as { limit: number, offset: number }[],
     listingRequests: [] as { companyID: string, limit: number, offset: number }[],
+    listingError: '',
+    listingStatus: 503,
+    listingWait: null as Promise<void> | null,
+    listingFinished: [] as string[],
+    deletionRequests: [] as { companyID: string, findingID: string, csrf: string | undefined, body: string | null }[],
+    deleteError: '',
+    deleteStatus: 503,
+    deleteWait: null as Promise<void> | null,
+    deleteResponse: undefined as unknown,
+    deleteFinished: [] as string[],
     writes: [] as string[],
   }
   await page.route('**/api/**', async (route) => {
@@ -80,6 +103,7 @@ async function mockResearchAPI(page: Page) {
     if (url.pathname === '/api/companies' && request.method() === 'GET') {
       const offset = Number(url.searchParams.get('offset'))
       const limit = Number(url.searchParams.get('limit'))
+      state.companyListRequests.push({ limit, offset })
       return reply({ items: state.companies.slice(offset, offset + limit), offset, next_offset: offset + limit, has_more: offset + limit < state.companies.length })
     }
     const research = /^\/api\/companies\/([^/]+)\/research$/.exec(url.pathname)
@@ -112,9 +136,34 @@ async function mockResearchAPI(page: Page) {
     if (findings && request.method() === 'GET') {
       const offset = Number(url.searchParams.get('offset'))
       const limit = Number(url.searchParams.get('limit'))
-      state.listingRequests.push({ companyID: findings[1], limit, offset })
+      const error = state.listingError
+      const status = state.listingStatus
       const items = state.savedFindings.filter((finding) => finding.company_id === findings[1])
-      return reply({ items: items.slice(offset, offset + limit), offset, next_offset: offset + limit, has_more: offset + limit < items.length })
+      const result = structuredClone({ items: items.slice(offset, offset + limit), offset, next_offset: offset + limit, has_more: offset + limit < items.length })
+      state.listingRequests.push({ companyID: findings[1], limit, offset })
+      if (state.listingWait) await state.listingWait
+      await reply(error ? { error } : result, error ? status : 200)
+      state.listingFinished.push(findings[1])
+      return
+    }
+    const deletion = /^\/api\/companies\/([^/]+)\/research\/findings\/([^/]+)$/.exec(url.pathname)
+    if (deletion && request.method() === 'DELETE') {
+      const error = state.deleteError
+      const status = state.deleteStatus
+      const overridden = state.deleteResponse !== undefined
+      const result = overridden ? structuredClone(state.deleteResponse) : { status: 'deleted' }
+      state.deletionRequests.push({
+        companyID: deletion[1], findingID: deletion[2], csrf: request.headers()['x-csrf-token'], body: request.postData(),
+      })
+      if (state.deleteWait) await state.deleteWait
+      if (!error && !overridden) {
+        state.savedFindings = state.savedFindings.filter((finding) =>
+          finding.company_id !== deletion[1] || finding.finding_id !== deletion[2],
+        )
+      }
+      await reply(error ? { error } : result, error ? status : 200)
+      state.deleteFinished.push(deletion[1])
+      return
     }
     if (url.pathname === '/api/contacts' || /\/contacts$/.test(url.pathname)) {
       return reply({ items: [], has_more: false, offset: 0, next_offset: 0 })
@@ -132,6 +181,12 @@ function companyCard(page: Page, name: string) {
 async function openResearch(page: Page, name = 'Company 1') {
   await companyCard(page, name).getByRole('button', { name: 'Research website', exact: true }).click()
   return page.getByRole('region', { name: `Research ${name}`, exact: true })
+}
+
+async function openSavedResearch(page: Page, name = 'Company 1') {
+  const card = companyCard(page, name)
+  await card.getByRole('button', { name: 'Show saved research', exact: true }).click()
+  return card.getByRole('region', { name: 'Saved research', exact: true })
 }
 
 test('research displays all findings with evidence and sources without saving', async ({ page }) => {
@@ -770,3 +825,496 @@ test('research evidence stays plain text and the panel fits a narrow screen in d
   await panel.screenshot({ path: testInfo.outputPath('company-research-mobile-dark.png') })
   expect(state.writes).toEqual([])
 })
+
+test('saved research loads only when opened and shows the selected company findings', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const [firstCompany, secondCompany] = state.companies
+  firstCompany.website_url = null
+  state.settings = { default_provider: null, providers: [] }
+  const firstItems = savedResearch(firstCompany.company_id, state.researchResult as CompanyResearchResult)
+  const secondItems = makeSavedFindings(secondCompany.company_id, 1, 100)
+  state.savedFindings = [...firstItems, ...secondItems]
+  await page.goto('/#companies')
+  const firstCard = companyCard(page, firstCompany.name)
+  const secondCard = companyCard(page, secondCompany.name)
+  await expect(firstCard).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Saved research', exact: true })).toHaveCount(0)
+  expect(state.listingRequests).toEqual([])
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('list', { name: 'Saved research findings' }).getByRole('listitem')
+  await expect(rows).toHaveCount(4)
+  await expect(rows.getByRole('heading', { level: 4 })).toHaveText(['Sector', 'Product', 'Summary', 'Contact email'])
+  await expect(firstCard.getByRole('button', { name: 'Hide saved research' })).toHaveAttribute('aria-expanded', 'true')
+  for (const [index, finding] of firstItems.entries()) {
+    const row = rows.nth(index)
+    await expect(row.getByText(finding.value, { exact: true })).toBeVisible()
+    await expect(row.locator('blockquote')).toHaveText(finding.evidence)
+    await expect(row.getByRole('link')).toHaveAttribute('href', finding.source_url)
+    await expect(row.locator('time').nth(0)).toHaveAttribute('datetime', finding.retrieved_at)
+    await expect(row.locator('time').nth(1)).toHaveAttribute('datetime', finding.created_at)
+  }
+  const secondPanel = await openSavedResearch(page, secondCompany.name)
+  await expect(panel).toHaveCount(0)
+  await expect(firstCard.getByRole('button', { name: 'Show saved research' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(secondCard.getByRole('button', { name: 'Hide saved research' })).toHaveAttribute('aria-expanded', 'true')
+  await expect(secondPanel.getByRole('listitem')).toHaveCount(1)
+  await expect(secondPanel.getByText(secondItems[0].value, { exact: true })).toBeVisible()
+  await expect(secondPanel.getByText(firstItems[0].value, { exact: true })).toHaveCount(0)
+  await secondCard.getByRole('button', { name: 'Hide saved research' }).click()
+  await expect(secondPanel).toHaveCount(0)
+  expect(state.listingRequests).toEqual([firstCompany, secondCompany].map((company) => ({
+    companyID: company.company_id, limit: 25, offset: 0,
+  })))
+  expect(state.providerCalls).toBe(0)
+  expect(state.requests).toEqual([])
+  expect(state.deletionRequests).toEqual([])
+  expect(state.writes).toEqual([])
+})
+
+test('saved research paginates and refreshes independently of the company list', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const company = state.companies[25]
+  state.savedFindings = makeSavedFindings(company.company_id, 26)
+  await page.goto('/#companies')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  const panel = await openSavedResearch(page, company.name)
+  const rows = panel.getByRole('list', { name: 'Saved research findings' }).getByRole('listitem')
+  await expect(rows).toHaveCount(25)
+  await expect(rows.first().getByText('Finding 1', { exact: true })).toBeVisible()
+  await expect(rows.last().getByText('Finding 25', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Page 1', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.getByText('Finding 26', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  state.savedFindings[25].value = 'Updated finding 26'
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(rows.getByText('Updated finding 26', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  state.savedFindings = state.savedFindings.slice(0, 25)
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(panel.getByRole('status')).toHaveText('No saved research on this page.')
+  await expect(panel.getByText('No saved research yet.', { exact: true })).toHaveCount(0)
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  await panel.getByRole('button', { name: 'Previous', exact: true }).click()
+  await expect(rows).toHaveCount(25)
+  await expect(panel.getByText('Page 1', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  expect(state.listingRequests).toEqual([0, 25, 25, 25, 0].map((offset) => ({
+    companyID: company.company_id, limit: 25, offset,
+  })))
+  expect(state.companyListRequests).toEqual([{ limit: 25, offset: 0 }, { limit: 25, offset: 25 }])
+  await expect(companyCard(page, 'Company 26')).toBeVisible()
+  await expect(companyCard(page, 'Company 1')).toHaveCount(0)
+  expect(state.writes).toEqual([])
+})
+
+test('saved research distinguishes loading and errors from empty results and retries listing', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const company = state.companies[0]
+  state.savedFindings = makeSavedFindings(company.company_id, 1)
+  state.listingError = 'Database operation failed. Please try again.'
+  let release!: () => void
+  state.listingWait = new Promise<void>((resolve) => { release = resolve })
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('list', { name: 'Saved research findings' }).getByRole('listitem')
+  try {
+    await expect.poll(() => state.listingRequests.length).toBe(1)
+    await expect(panel.getByRole('status')).toHaveText('Loading saved research…')
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    await expect(rows).toHaveCount(0)
+    for (const name of ['Previous', 'Next', 'Refresh']) {
+      await expect(panel.getByRole('button', { name, exact: true })).toBeDisabled()
+    }
+    for (const message of ['No saved research yet.', 'No saved research on this page.']) {
+      await expect(panel.getByText(message, { exact: true })).toHaveCount(0)
+    }
+  } finally {
+    release()
+  }
+  await expect(panel.getByRole('alert')).toContainText(state.listingError)
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled()
+  state.listingWait = null
+  state.listingError = ''
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.getByText('Finding 1', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  state.savedFindings = []
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(panel.getByRole('status')).toHaveText('No saved research yet.')
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByText('No saved research on this page.', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  expect(state.listingRequests).toEqual(Array.from({ length: 3 }, () => ({ companyID: company.company_id, limit: 25, offset: 0 })))
+  expect(state.companyListRequests).toEqual([{ limit: 25, offset: 0 }])
+  expect(state.writes).toEqual([])
+})
+
+test('saved research renders markup as text and only safe sources as links', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const safeSources = ['https://company.example/about', 'http://company.example/products']
+  const unsafeSources = [
+    'javascript:alert(1)', 'data:text/html,<script>alert(1)</script>',
+    'https://user:password@company.example', '//company.example', '/relative', 'https://',
+    'https://company.example/a b', 'https://company.example/\u0000x',
+  ]
+  const sources = [...safeSources, ...unsafeSources]
+  state.savedFindings = makeSavedFindings(state.companies[0].company_id, sources.length)
+  for (const [index, source] of sources.entries()) state.savedFindings[index].source_url = source
+  const markup = '<img src=x onerror="alert(1)"> Fictional résumé text in İstanbul.'
+  state.savedFindings[0].value = '<script>alert(1)</script> Geliştirici araçları 🚀'
+  state.savedFindings[0].evidence = markup
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('list', { name: 'Saved research findings' }).getByRole('listitem')
+  await expect(rows).toHaveCount(sources.length)
+  await expect(rows.first().getByText(state.savedFindings[0].value, { exact: true })).toBeVisible()
+  await expect(rows.first().locator('blockquote')).toHaveText(markup)
+  await expect(panel.locator('img, script, iframe')).toHaveCount(0)
+  for (const [index, source] of sources.entries()) {
+    const row = rows.nth(index)
+    if (index < safeSources.length) {
+      await expect(row.getByRole('link')).toHaveAttribute('href', source)
+      await expect(row.getByRole('link')).toHaveAttribute('target', '_blank')
+      await expect(row.getByRole('link')).toHaveAttribute('rel', 'noopener noreferrer')
+    } else {
+      await expect(row.getByRole('link')).toHaveCount(0)
+      await expect(row.getByText('Source: ' + source, { exact: true })).toBeVisible()
+    }
+  }
+  await expect(panel.getByRole('link')).toHaveCount(safeSources.length)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(state.deletionRequests).toEqual([])
+  expect(state.writes).toEqual([])
+})
+
+test('removal requires confirmation and refreshes only the selected company findings', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const [firstCompany, secondCompany] = state.companies
+  const items = makeSavedFindings(firstCompany.company_id, 2)
+  state.savedFindings = [...items, ...makeSavedFindings(secondCompany.company_id, 1, 100)]
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('list', { name: 'Saved research findings' }).getByRole('listitem')
+  const remove = panel.getByRole('button', { name: 'Remove finding: Summary: Finding 1', exact: true })
+  await expect(rows).toHaveCount(2)
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toBe('Remove saved research finding "Finding 1"? This cannot be undone.')
+    await dialog.dismiss()
+  })
+  await remove.click()
+  await expect(remove).toBeEnabled()
+  await expect(rows).toHaveCount(2)
+  expect(state.deletionRequests).toEqual([])
+  expect(state.listingRequests).toHaveLength(1)
+  page.on('dialog', async (dialog) => { await dialog.accept() })
+  await remove.click()
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.getByText('Finding 2', { exact: true })).toBeVisible()
+  await expect(remove).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(state.deletionRequests).toEqual([{
+    companyID: firstCompany.company_id, findingID: items[0].finding_id, csrf: 'csrf-test', body: null,
+  }])
+  await rows.getByRole('button', { name: 'Remove finding: Summary: Finding 2', exact: true }).click()
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('No saved research yet.', { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  expect(state.deletionRequests).toEqual(items.map((item) => ({
+    companyID: firstCompany.company_id, findingID: item.finding_id, csrf: 'csrf-test', body: null,
+  })))
+  expect(state.listingRequests).toEqual(Array.from({ length: 3 }, () => ({
+    companyID: firstCompany.company_id, limit: 25, offset: 0,
+  })))
+  const secondPanel = await openSavedResearch(page, secondCompany.name)
+  await expect(secondPanel.getByRole('listitem')).toHaveCount(1)
+  await expect(secondPanel.getByText('Finding 100', { exact: true })).toBeVisible()
+  expect(state.companyListRequests).toEqual([{ limit: 25, offset: 0 }])
+  expect(state.saveRequests).toEqual([])
+  expect(state.writes).toEqual([])
+})
+
+test('removing the only finding on a later page returns to the previous page', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const company = state.companies[0]
+  state.savedFindings = makeSavedFindings(company.company_id, 26)
+  const lastItem = state.savedFindings[25]
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(panel.getByRole('listitem')).toHaveCount(1)
+  await expect(panel.getByText('Page 2', { exact: true })).toBeVisible()
+  page.once('dialog', async (dialog) => { await dialog.accept() })
+  await panel.getByRole('button', { name: 'Remove finding: Summary: Finding 26', exact: true }).click()
+  await expect(panel.getByText('Page 1', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('listitem')).toHaveCount(25)
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Finding 26', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  expect(state.listingRequests).toEqual([0, 25, 0].map((offset) => ({ companyID: company.company_id, limit: 25, offset })))
+  expect(state.deletionRequests).toEqual([{
+    companyID: company.company_id, findingID: lastItem.finding_id, csrf: 'csrf-test', body: null,
+  }])
+  expect(state.companyListRequests).toEqual([{ limit: 25, offset: 0 }])
+  expect(state.writes).toEqual([])
+})
+
+test('pending removal prevents duplicate requests and locks removal and page controls', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const company = state.companies[0]
+  state.savedFindings = makeSavedFindings(company.company_id, 51)
+  const target = state.savedFindings[25]
+  let release!: () => void
+  state.deleteWait = new Promise<void>((resolve) => { release = resolve })
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(panel.getByRole('listitem')).toHaveCount(25)
+  for (const name of ['Previous', 'Next', 'Refresh']) {
+    await expect(panel.getByRole('button', { name, exact: true })).toBeEnabled()
+  }
+  let confirmations = 0
+  page.on('dialog', async (dialog) => {
+    confirmations++
+    await dialog.accept()
+  })
+  try {
+    await panel.getByRole('button', { name: 'Remove finding: Summary: Finding 26', exact: true }).evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expect.poll(() => state.deletionRequests.length).toBe(1)
+    await expect(panel.getByRole('status')).toHaveText('Removing research finding…')
+    await expect(panel.getByRole('button', { name: 'Removing finding: Summary: Finding 26', exact: true })).toBeDisabled()
+    await expect(panel.getByRole('button', { name: 'Removing finding: Summary: Finding 26', exact: true })).toHaveText('Removing…')
+    for (const button of await panel.getByRole('listitem').getByRole('button').all()) await expect(button).toBeDisabled()
+    for (const name of ['Previous', 'Next', 'Refresh']) {
+      await expect(panel.getByRole('button', { name, exact: true })).toBeDisabled()
+    }
+    await expect(panel.getByText('Finding 26', { exact: true })).toBeVisible()
+    expect(state.listingRequests).toHaveLength(2)
+    expect(confirmations).toBe(1)
+  } finally {
+    release()
+  }
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Finding 26', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('listitem')).toHaveCount(25)
+  for (const button of await panel.getByRole('listitem').getByRole('button').all()) await expect(button).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Previous', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  expect(state.deletionRequests).toEqual([{
+    companyID: company.company_id, findingID: target.finding_id, csrf: 'csrf-test', body: null,
+  }])
+  expect(state.listingRequests).toEqual([0, 25, 25].map((offset) => ({ companyID: company.company_id, limit: 25, offset })))
+  expect(state.writes).toEqual([])
+})
+
+test('removal errors and malformed success responses preserve rows and allow retry', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  const company = state.companies[0]
+  state.savedFindings = makeSavedFindings(company.company_id, 1)
+  const finding = state.savedFindings[0]
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('listitem')
+  const remove = panel.getByRole('button', { name: 'Remove finding: Summary: Finding 1', exact: true })
+  await expect(rows).toHaveCount(1)
+  page.on('dialog', async (dialog) => { await dialog.accept() })
+  const failures: { name: string, status?: number, error?: string, response?: unknown }[] = [
+    { name: 'server error', status: 503, error: 'Database operation failed. Please try again.' },
+    { name: 'missing finding', status: 404, error: 'Record not found' },
+    { name: 'null response', response: null },
+    { name: 'missing status', response: {} },
+    { name: 'incorrect status', response: { status: 'pending' } },
+    { name: 'null status', response: { status: null } },
+    { name: 'boolean status', response: { status: true } },
+    { name: 'array status', response: { status: ['deleted'] } },
+    { name: 'string response', response: 'deleted' },
+    { name: 'array response', response: [{ status: 'deleted' }] },
+  ]
+  for (const failure of failures) {
+    await test.step(failure.name, async () => {
+      state.deleteError = failure.error ?? ''
+      state.deleteStatus = failure.status ?? 503
+      state.deleteResponse = failure.response
+      await remove.click()
+      const message = failure.error || (failure.response === null
+        ? 'The server returned an invalid response.'
+        : 'The server returned an invalid deletion response. Please try again.')
+      await expect(panel.getByRole('alert')).toHaveText(message)
+      await expect(rows).toHaveCount(1)
+      await expect(rows.getByText(finding.value, { exact: true })).toBeVisible()
+      await expect(rows.locator('blockquote')).toHaveText(finding.evidence)
+      await expect(remove).toBeEnabled()
+      await expect(panel.getByRole('status')).toHaveCount(0)
+      await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+      expect(state.listingRequests).toHaveLength(1)
+    })
+  }
+  state.deleteError = ''
+  state.deleteResponse = undefined
+  await remove.click()
+  await expect(panel.getByText('No saved research yet.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(state.deletionRequests).toEqual(Array.from({ length: failures.length + 1 }, () => ({
+    companyID: company.company_id, findingID: finding.finding_id, csrf: 'csrf-test', body: null,
+  })))
+  expect(state.listingRequests).toEqual(Array.from({ length: 2 }, () => ({ companyID: company.company_id, limit: 25, offset: 0 })))
+  expect(state.writes).toEqual([])
+})
+
+test('changing pages and refreshing clear removal messages and errors', async ({ page }) => {
+  const state = await mockResearchAPI(page)
+  state.savedFindings = makeSavedFindings(state.companies[0].company_id, 27)
+  await page.goto('/#companies')
+  const panel = await openSavedResearch(page)
+  const rows = panel.getByRole('listitem')
+  await expect(rows).toHaveCount(25)
+  page.on('dialog', async (dialog) => { await dialog.accept() })
+  await rows.first().getByRole('button').click()
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Finding 1', { exact: true })).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  state.deleteError = 'Unable to remove this finding.'
+  await rows.getByRole('button').click()
+  await expect(panel.getByRole('alert')).toHaveText(state.deleteError)
+  await panel.getByRole('button', { name: 'Previous', exact: true }).click()
+  await expect(rows).toHaveCount(25)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await rows.first().getByRole('button').click()
+  await expect(panel.getByRole('alert')).toHaveText(state.deleteError)
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(rows).toHaveCount(25)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(rows.first().getByText('Finding 2', { exact: true })).toBeVisible()
+  state.deleteError = ''
+  await rows.first().getByRole('button').click()
+  await expect(panel.getByText('Research finding removed.', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Finding 2', { exact: true })).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(rows).toHaveCount(25)
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(state.deletionRequests).toHaveLength(4)
+  expect(state.writes).toEqual([])
+})
+
+for (const { operation, action, outcome } of [
+  { operation: 'listing', action: 'close', outcome: 'success' },
+  { operation: 'listing', action: 'switch company', outcome: 'failure' },
+  { operation: 'listing', action: 'navigate', outcome: 'success' },
+  { operation: 'removal', action: 'close', outcome: 'success' },
+  { operation: 'removal', action: 'switch company', outcome: 'failure' },
+  { operation: 'removal', action: 'navigate', outcome: 'invalid response' },
+] as const) {
+  test(action + ' aborts saved research ' + operation + ' and ignores a late ' + outcome, async ({ page }) => {
+    const state = await mockResearchAPI(page)
+    const [firstCompany, secondCompany] = state.companies
+    state.savedFindings = [
+      ...makeSavedFindings(firstCompany.company_id, 1),
+      ...makeSavedFindings(secondCompany.company_id, 1, 100),
+    ]
+    const firstFindingID = state.savedFindings[0].finding_id
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    if (operation === 'listing') {
+      state.listingWait = wait
+      if (outcome === 'failure') state.listingError = 'Old listing failed.'
+    } else {
+      state.deleteWait = wait
+      if (outcome === 'failure') state.deleteError = 'Old removal failed.'
+      if (outcome === 'invalid response') state.deleteResponse = { status: 'pending' }
+    }
+    await page.goto('/#companies')
+    const firstPanel = await openSavedResearch(page)
+    try {
+      if (operation === 'listing') {
+        await expect.poll(() => state.listingRequests.length).toBe(1)
+        await expect(firstPanel.getByRole('status')).toHaveText('Loading saved research…')
+      } else {
+        page.once('dialog', async (dialog) => { await dialog.accept() })
+        await firstPanel.getByRole('button', { name: 'Remove finding: Summary: Finding 1', exact: true }).click()
+        await expect.poll(() => state.deletionRequests.length).toBe(1)
+        await expect(firstPanel.getByRole('status')).toHaveText('Removing research finding…')
+      }
+      const path = '/api/companies/' + firstCompany.company_id + '/research/findings' +
+        (operation === 'removal' ? '/' + firstFindingID : '')
+      const aborted = page.waitForEvent('requestfailed', (request) =>
+        request.method() === (operation === 'listing' ? 'GET' : 'DELETE') && new URL(request.url()).pathname === path,
+      )
+      state.listingWait = null
+      state.listingError = ''
+      state.deleteWait = null
+      state.deleteError = ''
+      state.deleteResponse = undefined
+      if (action === 'close') {
+        await companyCard(page, firstCompany.name).getByRole('button', { name: 'Hide saved research' }).click()
+        await expect(firstPanel).toHaveCount(0)
+      } else if (action === 'navigate') {
+        await page.getByRole('link', { name: 'Contacts', exact: true }).click()
+        await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible()
+        await expect(firstPanel).toHaveCount(0)
+        await page.getByRole('link', { name: 'Companies', exact: true }).click()
+      }
+      const secondPanel = await openSavedResearch(page, secondCompany.name)
+      expect((await aborted).failure()).not.toBeNull()
+      await expect(firstPanel).toHaveCount(0)
+      await expect(secondPanel.getByRole('listitem')).toHaveCount(1)
+      await expect(secondPanel.getByText('Finding 100', { exact: true })).toBeVisible()
+      expect(operation === 'listing' ? state.listingFinished : state.deleteFinished).toEqual(
+        operation === 'listing' ? [secondCompany.company_id] : [],
+      )
+    } finally {
+      release()
+    }
+    if (operation === 'listing') {
+      await expect.poll(() => state.listingFinished).toEqual([secondCompany.company_id, firstCompany.company_id])
+      expect(state.deletionRequests).toEqual([])
+    } else {
+      await expect.poll(() => state.deleteFinished).toEqual([firstCompany.company_id])
+      expect(state.deletionRequests).toEqual([{
+        companyID: firstCompany.company_id, findingID: firstFindingID, csrf: 'csrf-test', body: null,
+      }])
+    }
+    const panel = companyCard(page, secondCompany.name).getByRole('region', { name: 'Saved research', exact: true })
+    await expect(page.getByRole('region', { name: 'Saved research', exact: true })).toHaveCount(1)
+    await expect(panel.getByRole('listitem')).toHaveCount(1)
+    await expect(panel.getByText('Finding 100', { exact: true })).toBeVisible()
+    await expect(panel.getByText('Finding 1', { exact: true })).toHaveCount(0)
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    await expect(panel.getByRole('status')).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Remove finding: Summary: Finding 100', exact: true })).toBeEnabled()
+    await expect(panel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+    expect(state.listingRequests).toEqual([firstCompany, secondCompany].map((company) => ({
+      companyID: company.company_id, limit: 25, offset: 0,
+    })))
+    expect(state.writes).toEqual([])
+  })
+}

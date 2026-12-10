@@ -68,6 +68,9 @@ func RegisterTools(server *mcp.Server, pool *pgxpool.Pool) {
 				"organization": {
 					"anyOf": [{"type": "string"}, {"type": "null"}]
 				},
+				"company_id": {
+					"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]
+				},
 				"role": {
 					"anyOf": [{"type": "string"}, {"type": "null"}]
 				},
@@ -75,7 +78,7 @@ func RegisterTools(server *mcp.Server, pool *pgxpool.Pool) {
 					"anyOf": [{"type": "string"}, {"type": "null"}]
 				}
 			},
-			"required": ["id", "name", "email", "organization", "role", "context"],
+			"required": ["id", "name", "email", "organization", "company_id", "role", "context"],
 			"additionalProperties": false
 		}`),
 	}, func(

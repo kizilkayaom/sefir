@@ -2,6 +2,7 @@ package catalogue
 
 import (
 	"context"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -10,6 +11,7 @@ type Contact struct {
 	Name         *string `json:"name"`
 	Email        *string `json:"email"`
 	Organization *string `json:"organization"`
+	CompanyID    *string `json:"company_id"`
 	Role         *string `json:"role"`
 	Context      *string `json:"context"`
 }
@@ -19,13 +21,13 @@ func GetConfirmedContact(ctx context.Context, pool *pgxpool.Pool, id string) (Co
 	var contact Contact
 
 	const query = `
-    SELECT id::text, name, email, organization, role, context
+    SELECT id::text, name, email, organization, company_id::text, role, context
     FROM contacts
     WHERE id = $1 AND status = 'confirmed'
 	`
 
 	row := pool.QueryRow(ctx, query, id)
-	err := row.Scan(&contact.ID, &contact.Name, &contact.Email, &contact.Organization, &contact.Role, &contact.Context)
+	err := row.Scan(&contact.ID, &contact.Name, &contact.Email, &contact.Organization, &contact.CompanyID, &contact.Role, &contact.Context)
 	if err != nil {
 		return Contact{}, err
 	} else {
