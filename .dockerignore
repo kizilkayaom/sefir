@@ -20,6 +20,7 @@ web/playwright-report
 mcp/bin
 email-mcp
 catalogue-mcp
+agent/worker/evaluations/results/
 
 infra
 docs

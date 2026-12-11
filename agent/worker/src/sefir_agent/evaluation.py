@@ -1,11 +1,18 @@
+import argparse
 import asyncio
 import json
+import os
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sefir_agent.company_context import parse_company_context
-from sefir_agent.providers import ProviderConfigurationError, resolve_provider
+from sefir_agent.providers import (
+    PROVIDERS,
+    ProviderConfigurationError,
+    resolve_provider,
+)
 from sefir_agent.styles import get_tone_preset
 
 
@@ -214,3 +221,85 @@ async def run_drafting_evaluation(
             summary[record["status"]] += 1
 
     return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="sefir-evaluate",
+        description="Run live AI draft evaluations and save results for manual review.",
+        epilog=(
+            "Set provider API keys in your environment; .env files are not loaded "
+            "automatically. Run from a Sefir Git checkout. The output directory "
+            "must already exist. Generated drafts still need scoring against the rubric."
+        ),
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--cases", type=Path, required=True, help="Path to the JSON evaluation fixtures"
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Path to a new JSONL result file; existing files are never overwritten",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=[provider.id for provider in PROVIDERS],
+        required=True,
+        help="AI provider to use for every case",
+    )
+    args = parser.parse_args(argv)
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
+    try:
+        summary = asyncio.run(
+            run_drafting_evaluation(args.cases, args.output, args.provider)
+        )
+    except KeyboardInterrupt:
+        print(
+            f"Evaluation interrupted. Completed results, if any, remain at {args.output}.",
+            file=sys.stderr,
+        )
+        return 130
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except FileExistsError:
+        print(
+            "Error: Output already exists. Choose a new --output path.", file=sys.stderr
+        )
+        return 1
+    except FileNotFoundError:
+        print(
+            "Error: File or directory not found. Check --cases and create the output directory first.",
+            file=sys.stderr,
+        )
+        return 1
+    except PermissionError:
+        print(
+            "Error: Permission denied. Check access to the fixtures and output directory.",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError:
+        print(
+            "Error: Could not read fixtures or write results. Check file paths and available disk space.",
+            file=sys.stderr,
+        )
+        return 1
+    except (RuntimeError, ImportError):
+        print(
+            "Error: Could not prepare the evaluation. Check your Python installation and Git checkout.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Generated: {summary['succeeded']}")
+    print(f"Failed: {summary['failed']}")
+    print(f"Results: {args.output}")
+    return 1 if summary["failed"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
