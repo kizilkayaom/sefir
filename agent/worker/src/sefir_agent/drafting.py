@@ -14,6 +14,10 @@ from sefir_agent.schemas import EmailDraft
 from sefir_agent.styles import CustomWritingProfile, get_tone_preset
 
 
+class InvalidDraftError(RuntimeError):
+    pass
+
+
 def create_drafting_agent(
     provider_id: str | None = None,
     preset_id: str | None = None,
@@ -135,6 +139,8 @@ async def draft_outreach(
             user_id="local", session_id=session.id, new_message=message
         ):
             if event.error_code:
+                if event.error_code == "MODEL_RETURNED_NO_CONTENT":
+                    raise InvalidDraftError("Agent returned no draft")
                 raise RuntimeError(event.error_message or "Draft generation failed")
             if event.is_final_response() and event.content:
                 text = "".join(
@@ -146,9 +152,9 @@ async def draft_outreach(
                     draft = text
 
     if not draft:
-        raise RuntimeError("Agent returned no draft")
+        raise InvalidDraftError("Agent returned no draft")
 
     try:
         return EmailDraft.model_validate_json(draft)
     except ValidationError as exc:
-        raise RuntimeError("Agent returned an invalid email draft") from exc
+        raise InvalidDraftError("Agent returned an invalid email draft") from exc

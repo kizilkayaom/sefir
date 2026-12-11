@@ -558,7 +558,20 @@ class DraftingTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(content=content):
                 self.completion.return_value = self.response(content)
-                with self.assertRaisesRegex(RuntimeError, "invalid email draft"):
+                with self.assertRaisesRegex(
+                    self.drafting.InvalidDraftError, "invalid email draft"
+                ):
+                    await self.drafting.draft_outreach(
+                        {"name": "Alex Example"}, "Fictional resume", "openai"
+                    )
+
+    async def test_missing_model_output_is_rejected(self) -> None:
+        for content in ("", " \t\n"):
+            with self.subTest(content=content):
+                self.completion.return_value = self.response(content)
+                with self.assertRaisesRegex(
+                    self.drafting.InvalidDraftError, "no draft"
+                ):
                     await self.drafting.draft_outreach(
                         {"name": "Alex Example"}, "Fictional resume", "openai"
                     )
