@@ -23,6 +23,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from sefir_agent.company_context import CompanyDraftContext
 from sefir_agent.providers import ProviderConfigurationError
 from sefir_agent.schemas import PolishedEmail
 from sefir_agent.styles import PRESETS, CustomWritingProfile
@@ -1061,6 +1062,25 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
                 }
             ]
         }
+        self.company_context = {
+            "company_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "name": " Örnek Company ",
+            "website_url": "https://company.example/about?lang=tr#team",
+            "sector": " Developer tools ",
+            "summary": "\nBuilds tools for developers in İstanbul.\r\n",
+            "findings": [
+                {
+                    "finding_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "company_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "field": "product",
+                    "value": " Örnek developer tools ",
+                    "source_url": "https://company.example/products?lang=tr#tools",
+                    "evidence": "\nWe build Örnek developer tools.\r\n    Preserve indentation.\n",
+                    "retrieved_at": "2026-12-07T09:30:00.123456789Z",
+                    "created_at": "2026-12-07T12:35:00.987654321+03:00",
+                }
+            ],
+        }
 
     async def test_catalog_does_not_contact_a_model_or_temporal(self) -> None:
         with (
@@ -1095,6 +1115,7 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "Fictional resume",
             "anthropic",
             preset_id="prof",
+            company_context=None,
         )
 
     async def test_generate_passes_preset_to_drafting(self) -> None:
@@ -1119,6 +1140,7 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "Fictional resume",
             "anthropic",
             preset_id="formal",
+            company_context=None,
         )
 
     async def test_generate_returns_selected_preset_revision(self) -> None:
@@ -1147,6 +1169,7 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "Fictional resume",
             "anthropic",
             preset_id="formal",
+            company_context=None,
         )
 
     async def test_generate_passes_custom_profile_and_uses_its_metadata(self) -> None:
@@ -1185,6 +1208,7 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "Fictional resume",
             "anthropic",
             custom_profile=CustomWritingProfile(**self.custom_profile),
+            company_context=None,
         )
         get_preset.assert_not_called()
         connect.assert_not_awaited()
@@ -1222,7 +1246,168 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
                         "Fictional resume",
                         "openai",
                         preset_id=preset_id or "prof",
+                        company_context=None,
                     )
+
+    async def test_generate_passes_validated_company_context_with_each_style(
+        self,
+    ) -> None:
+        draft = {"subject": "Hello", "body": "A fictional introduction."}
+        generate = AsyncMock(return_value=SimpleNamespace(model_dump=lambda: draft))
+        contact = {
+            "name": "Alex Example",
+            "company_id": self.company_context["company_id"],
+        }
+        with (
+            patch.dict(
+                sys.modules,
+                {"sefir_agent.drafting": SimpleNamespace(draft_outreach=generate)},
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for company in (
+                self.company_context,
+                {**self.company_context, "findings": []},
+            ):
+                for style, arguments, style_id, revision in (
+                    ({}, {"preset_id": "prof"}, "prof", 1),
+                    ({"preset_id": "formal"}, {"preset_id": "formal"}, "formal", 1),
+                    (
+                        {"custom_profile": self.custom_profile},
+                        {"custom_profile": CustomWritingProfile(**self.custom_profile)},
+                        f"custom:{self.custom_profile['profile_id']}",
+                        3,
+                    ),
+                ):
+                    with self.subTest(
+                        style=style_id, findings=len(company["findings"])
+                    ):
+                        generate.reset_mock()
+                        payload = {
+                            "contact": contact,
+                            "cv_text": "Fictional résumé",
+                            "provider": "anthropic",
+                            "company_context": company,
+                            **style,
+                        }
+                        original = deepcopy(payload)
+
+                        result = await dispatch("generate", payload)
+
+                        self.assertEqual(
+                            result,
+                            {
+                                **draft,
+                                "preset_id": style_id,
+                                "preset_revision": revision,
+                            },
+                        )
+                        parsed = generate.call_args.kwargs["company_context"]
+                        self.assertIsInstance(parsed, CompanyDraftContext)
+                        self.assertEqual(parsed.model_dump(), company)
+                        generate.assert_awaited_once_with(
+                            contact,
+                            "Fictional résumé",
+                            "anthropic",
+                            company_context=parsed,
+                            **arguments,
+                        )
+                        self.assertEqual(payload, original)
+            connect.assert_not_awaited()
+
+    async def test_null_company_context_preserves_style_selection(self) -> None:
+        draft = {"subject": "Hello", "body": "A fictional introduction."}
+        generate = AsyncMock(return_value=SimpleNamespace(model_dump=lambda: draft))
+        with patch.dict(
+            sys.modules,
+            {"sefir_agent.drafting": SimpleNamespace(draft_outreach=generate)},
+        ):
+            for style, arguments, style_id, revision in (
+                ({}, {"preset_id": "prof"}, "prof", 1),
+                ({"preset_id": "formal"}, {"preset_id": "formal"}, "formal", 1),
+                (
+                    {"custom_profile": self.custom_profile},
+                    {"custom_profile": CustomWritingProfile(**self.custom_profile)},
+                    f"custom:{self.custom_profile['profile_id']}",
+                    3,
+                ),
+            ):
+                with self.subTest(style=style_id):
+                    generate.reset_mock()
+
+                    result = await dispatch(
+                        "generate",
+                        {
+                            "contact": {"name": "Alex Example"},
+                            "cv_text": "Fictional résumé",
+                            "company_context": None,
+                            **style,
+                        },
+                    )
+
+                    self.assertEqual(
+                        result,
+                        {**draft, "preset_id": style_id, "preset_revision": revision},
+                    )
+                    generate.assert_awaited_once_with(
+                        {"name": "Alex Example"},
+                        "Fictional résumé",
+                        None,
+                        company_context=None,
+                        **arguments,
+                    )
+
+    async def test_invalid_company_context_never_reaches_drafting(self) -> None:
+        generate = AsyncMock()
+        finding = self.company_context["findings"][0]
+        with (
+            patch.dict(
+                sys.modules,
+                {"sefir_agent.drafting": SimpleNamespace(draft_outreach=generate)},
+            ),
+            patch(
+                "sefir_agent.web_bridge.Client.connect", new_callable=AsyncMock
+            ) as connect,
+        ):
+            for company in (
+                False,
+                "",
+                [],
+                {},
+                {**self.company_context, "company_id": "not-a-uuid"},
+                {**self.company_context, "account_id": "other"},
+                {**self.company_context, "findings": None},
+                {
+                    **self.company_context,
+                    "findings": [
+                        {
+                            **finding,
+                            "company_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                        }
+                    ],
+                },
+            ):
+                for style in ({}, {"custom_profile": self.custom_profile}):
+                    with (
+                        self.subTest(company=company, style=style),
+                        self.assertRaises(ValidationError),
+                    ):
+                        await dispatch(
+                            "generate",
+                            {
+                                "contact": {
+                                    "name": "Alex Example",
+                                    "company_id": self.company_context["company_id"],
+                                },
+                                "cv_text": "Fictional résumé",
+                                "company_context": company,
+                                **style,
+                            },
+                        )
+            generate.assert_not_awaited()
+            connect.assert_not_awaited()
 
     async def test_conflicting_styles_never_reach_drafting(self) -> None:
         generate = AsyncMock()
@@ -1302,6 +1487,7 @@ class ProviderBridgeTests(unittest.IsolatedAsyncioTestCase):
             "Fictional resume",
             "openai",
             custom_profile=CustomWritingProfile(**self.custom_profile),
+            company_context=None,
         )
 
     async def test_provider_configuration_errors_are_sanitized(self) -> None:

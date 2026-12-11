@@ -14,6 +14,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from sefir_agent.company_context import parse_company_context
 from sefir_agent.providers import ProviderConfigurationError, provider_catalog
 from sefir_agent.styles import get_tone_preset, parse_custom_profile
 from sefir_agent.workflow_types import ApprovalWorkflowInput, DraftApproval
@@ -110,11 +111,13 @@ async def dispatch(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             style_arguments = {"custom_profile": custom_profile}
             style_id = f"custom:{custom_profile.profile_id}"
             style_revision = custom_profile.revision
+        company_context = parse_company_context(payload.get("company_context"))
         try:
             draft = await draft_outreach(
                 payload["contact"],
                 payload["cv_text"],
                 payload.get("provider"),
+                company_context=company_context,
                 **style_arguments,
             )
         except ProviderConfigurationError:
