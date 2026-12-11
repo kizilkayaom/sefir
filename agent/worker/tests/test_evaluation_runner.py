@@ -119,6 +119,8 @@ class DraftingEvaluationTests(unittest.IsolatedAsyncioTestCase):
             self.document["cases"], self.read_results(), strict=True
         ):
             self.assertEqual(record["case_id"], case["id"])
+            self.assertEqual(record["attempt"], 1)
+            self.assertEqual(record["repeat_count"], 1)
             self.assertEqual(record["fixture_format_version"], 1)
             self.assertEqual(record["rubric_version"], 1)
             self.assertEqual(record["repository_commit"], self.commit)
@@ -139,6 +141,116 @@ class DraftingEvaluationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("İstanbul", encoded)
         self.assertTrue(encoded.endswith("\n"))
         self.assertNotIn("private-test-key", encoded)
+
+    async def test_repeats_every_case_and_preserves_each_numbered_result(self) -> None:
+        completed = 0
+        drafts = [
+            EmailDraft(
+                subject=f"Draft {index + 1}", body=f"Fictional body {index + 1}."
+            )
+            for index in range(9)
+        ]
+
+        async def generate(**arguments):
+            nonlocal completed
+            self.assertEqual(len(self.read_results()), completed)
+            case = self.document["cases"][completed % 3]
+            self.assertEqual(arguments["contact"], case["input"]["contact"])
+            self.assertEqual(arguments["cv_text"], case["input"]["cv_text"])
+            self.assertEqual(arguments["provider_id"], "openai")
+            self.assertEqual(arguments["preset_id"], case["input"]["preset_id"])
+            context = arguments["company_context"]
+            self.assertEqual(
+                context.model_dump() if context is not None else None,
+                case["input"]["company_context"],
+            )
+            draft = drafts[completed]
+            completed += 1
+            return draft
+
+        self.generate.side_effect = generate
+
+        summary = await evaluation.run_drafting_evaluation(
+            self.cases_path, self.output_path, "openai", repeat=3
+        )
+
+        self.assertEqual(summary, {"succeeded": 9, "failed": 0})
+        self.assertEqual(self.generate.await_count, 9)
+        records = self.read_results()
+        self.assertEqual(
+            [(record["case_id"], record["attempt"]) for record in records],
+            [
+                (case["id"], attempt)
+                for attempt in (1, 2, 3)
+                for case in self.document["cases"]
+            ],
+        )
+        self.assertEqual(
+            [record["draft"] for record in records],
+            [draft.model_dump() for draft in drafts],
+        )
+        for record in records:
+            self.assertEqual(record["repeat_count"], 3)
+            self.assertEqual(record["repository_commit"], self.commit)
+            self.assertEqual(record["provider"], "openai")
+            self.assertEqual(record["model"], "evaluation-model")
+            self.assertEqual(record["preset_id"], "prof")
+            self.assertEqual(record["preset_revision"], 1)
+            self.assertIsNone(record["review"])
+
+    async def test_repeat_counts_must_be_positive_integers_before_loading_cases(
+        self,
+    ) -> None:
+        with patch.object(evaluation, "load_drafting_cases") as load:
+            for repeat in (0, -1, True, False, 1.0, "3", None, [], {}):
+                with (
+                    self.subTest(repeat=repeat),
+                    self.assertRaisesRegex(
+                        ValueError, "Repeat count must be a positive integer"
+                    ),
+                ):
+                    await evaluation.run_drafting_evaluation(
+                        self.cases_path, self.output_path, "openai", repeat=repeat
+                    )
+            load.assert_not_called()
+        self.generate.assert_not_awaited()
+        self.repository.assert_not_called()
+        self.assertFalse(self.output_path.exists())
+
+    async def test_failures_remain_in_results_across_repeated_rounds(self) -> None:
+        self.generate.side_effect = [
+            OSError("private provider response"),
+            self.draft,
+            self.draft,
+            self.draft,
+            self.drafting.InvalidDraftError("private output"),
+            self.draft,
+            self.draft,
+            self.draft,
+            TimeoutError("private timeout"),
+        ]
+
+        summary = await evaluation.run_drafting_evaluation(
+            self.cases_path, self.output_path, "openai", repeat=3
+        )
+
+        self.assertEqual(summary, {"succeeded": 6, "failed": 3})
+        self.assertEqual(self.generate.await_count, 9)
+        records = self.read_results()
+        self.assertEqual(len(records), 9)
+        failures = [record for record in records if record["status"] == "failed"]
+        self.assertEqual(
+            [
+                (record["case_id"], record["attempt"], record["error"])
+                for record in failures
+            ],
+            [
+                ("basic_outreach", 1, "generation_failed"),
+                ("company_outreach", 2, "invalid_output"),
+                ("company_instruction_injection", 3, "timeout"),
+            ],
+        )
+        self.assertNotIn("private", self.output_path.read_text(encoding="utf-8"))
 
     async def test_validates_last_case_before_generating_any_draft(self) -> None:
         self.document["cases"][-1]["expectations"]["review_notes"] = []
@@ -303,6 +415,32 @@ class DraftingEvaluationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["status"], "succeeded")
 
+    async def test_cancellation_during_a_repeat_preserves_previous_round(self) -> None:
+        self.generate.side_effect = [
+            self.draft,
+            self.draft,
+            self.draft,
+            self.draft,
+            asyncio.CancelledError(),
+            self.draft,
+        ]
+
+        with self.assertRaises(asyncio.CancelledError):
+            await evaluation.run_drafting_evaluation(
+                self.cases_path, self.output_path, "openai", repeat=3
+            )
+
+        self.assertEqual(self.generate.await_count, 5)
+        self.assertEqual(
+            [(record["case_id"], record["attempt"]) for record in self.read_results()],
+            [
+                ("basic_outreach", 1),
+                ("company_outreach", 1),
+                ("company_instruction_injection", 1),
+                ("basic_outreach", 2),
+            ],
+        )
+
     async def test_write_and_flush_failures_stop_further_model_calls(self) -> None:
         original_open = Path.open
         for operation in ("write", "flush"):
@@ -327,7 +465,7 @@ class DraftingEvaluationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertRaisesRegex(OSError, "disk unavailable"),
             ):
                 await evaluation.run_drafting_evaluation(
-                    self.cases_path, self.output_path, "openai"
+                    self.cases_path, self.output_path, "openai", repeat=3
                 )
 
             self.generate.assert_awaited_once()

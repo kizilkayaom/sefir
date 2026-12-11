@@ -57,7 +57,7 @@ class EvaluationCLITests(unittest.TestCase):
 
                 self.assertEqual(code, 0)
                 self.runner.assert_awaited_once_with(
-                    self.cases_path, self.output_path, provider.id
+                    self.cases_path, self.output_path, provider.id, repeat=1
                 )
                 self.assertEqual(
                     stdout,
@@ -73,13 +73,14 @@ class EvaluationCLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stderr, "")
         self.runner.assert_awaited_once_with(
-            self.cases_path, self.output_path, "openai"
+            self.cases_path, self.output_path, "openai", repeat=1
         )
 
     def test_disables_dotenv_before_running_and_preserves_exported_keys(self) -> None:
-        async def run(cases_path, output_path, provider_id):
+        async def run(cases_path, output_path, provider_id, repeat):
             self.assertEqual(os.environ["PYTHON_DOTENV_DISABLED"], "1")
             self.assertEqual(os.environ["OPENAI_API_KEY"], "private-test-key")
+            self.assertEqual(repeat, 1)
             return {"succeeded": 3, "failed": 0}
 
         self.runner.side_effect = run
@@ -99,6 +100,8 @@ class EvaluationCLITests(unittest.TestCase):
                 self.assertIn("manual review", stdout)
                 self.assertIn(".env files are not loaded", stdout)
                 self.assertIn("Git checkout", stdout)
+                self.assertIn("--repeat", stdout)
+                self.assertIn("default: 1", stdout)
                 for provider in PROVIDERS:
                     self.assertIn(provider.id, stdout)
                 self.assertEqual(stderr, "")
@@ -113,6 +116,33 @@ class EvaluationCLITests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertEqual(stdout, "")
                 self.assertIn(self.arguments[index], stderr)
+                self.assertNotIn("Traceback", stderr)
+        self.runner.assert_not_called()
+
+    def test_passes_explicit_repeat_count_and_reports_all_attempts(self) -> None:
+        self.runner.return_value = {"succeeded": 7, "failed": 2}
+
+        code, stdout, stderr = self.invoke([*self.arguments, "--repeat", "3"])
+
+        self.assertEqual(code, 1)
+        self.runner.assert_awaited_once_with(
+            self.cases_path, self.output_path, "openai", repeat=3
+        )
+        self.assertEqual(
+            stdout, f"Generated: 7\nFailed: 2\nResults: {self.output_path}\n"
+        )
+        self.assertEqual(stderr, "")
+
+    def test_rejects_invalid_repeat_counts_before_running(self) -> None:
+        for repeat in ("0", "-1", "1.5", "three", "True", ""):
+            with self.subTest(repeat=repeat):
+                code, stdout, stderr = self.invoke(
+                    [*self.arguments, "--repeat", repeat]
+                )
+
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("--repeat", stderr)
                 self.assertNotIn("Traceback", stderr)
         self.runner.assert_not_called()
 

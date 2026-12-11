@@ -145,7 +145,10 @@ async def run_drafting_evaluation(
     cases_path: Path,
     output_path: Path,
     provider_id: str,
+    repeat: int = 1,
 ) -> dict[str, int]:
+    if type(repeat) is not int or repeat < 1:
+        raise ValueError("Repeat count must be a positive integer.")
     cases = load_drafting_cases(cases_path)
     if not isinstance(provider_id, str) or not provider_id.strip():
         raise ProviderConfigurationError(
@@ -181,44 +184,47 @@ async def run_drafting_evaluation(
     summary = {"succeeded": 0, "failed": 0}
 
     with output_path.open("x", encoding="utf-8", newline="\n") as output:
-        for case, company_context, preset in prepared:
-            inputs = case["input"]
-            record = {
-                "case_id": case["id"],
-                "fixture_format_version": 1,
-                "rubric_version": 1,
-                "repository_commit": commit,
-                "working_tree_dirty": dirty,
-                "provider": provider.id,
-                "model": model,
-                "preset_id": preset.id,
-                "preset_revision": preset.revision,
-                "timestamp": datetime.now(UTC).isoformat(),
-                "draft": None,
-                "error": None,
-                "review": None,
-            }
-            try:
-                async with asyncio.timeout(120):
-                    draft = await draft_outreach(
-                        contact=inputs["contact"],
-                        cv_text=inputs["cv_text"],
-                        provider_id=provider.id,
-                        preset_id=preset.id,
-                        company_context=company_context,
-                    )
-            except TimeoutError:
-                record["error"] = "timeout"
-            except InvalidDraftError:
-                record["error"] = "invalid_output"
-            except Exception:
-                record["error"] = "generation_failed"
-            else:
-                record["draft"] = draft.model_dump()
-            record["status"] = "succeeded" if record["error"] is None else "failed"
-            output.write(json.dumps(record, ensure_ascii=False) + "\n")
-            output.flush()
-            summary[record["status"]] += 1
+        for attempt in range(1, repeat + 1):
+            for case, company_context, preset in prepared:
+                inputs = case["input"]
+                record = {
+                    "case_id": case["id"],
+                    "attempt": attempt,
+                    "repeat_count": repeat,
+                    "fixture_format_version": 1,
+                    "rubric_version": 1,
+                    "repository_commit": commit,
+                    "working_tree_dirty": dirty,
+                    "provider": provider.id,
+                    "model": model,
+                    "preset_id": preset.id,
+                    "preset_revision": preset.revision,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "draft": None,
+                    "error": None,
+                    "review": None,
+                }
+                try:
+                    async with asyncio.timeout(120):
+                        draft = await draft_outreach(
+                            contact=inputs["contact"],
+                            cv_text=inputs["cv_text"],
+                            provider_id=provider.id,
+                            preset_id=preset.id,
+                            company_context=company_context,
+                        )
+                except TimeoutError:
+                    record["error"] = "timeout"
+                except InvalidDraftError:
+                    record["error"] = "invalid_output"
+                except Exception:
+                    record["error"] = "generation_failed"
+                else:
+                    record["draft"] = draft.model_dump()
+                record["status"] = "succeeded" if record["error"] is None else "failed"
+                output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                output.flush()
+                summary[record["status"]] += 1
 
     return summary
 
@@ -249,12 +255,22 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="AI provider to use for every case",
     )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="Number of attempts per case, at least 1 (default: 1)",
+    )
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be a positive integer")
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
     try:
         summary = asyncio.run(
-            run_drafting_evaluation(args.cases, args.output, args.provider)
+            run_drafting_evaluation(
+                args.cases, args.output, args.provider, repeat=args.repeat
+            )
         )
     except KeyboardInterrupt:
         print(

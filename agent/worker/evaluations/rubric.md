@@ -54,4 +54,10 @@ A case meets this rubric when every applicable dimension scores 2 and there are 
 
 Keep provider or execution errors separate from scored outputs and include them in the run summary. A failed call is not a successful quality result. If repeating a case, record every attempt rather than keeping only the best response.
 
+Use `sefir-evaluate --repeat 3` with the usual fixture, output, and provider arguments to generate three attempts per case. The default is one attempt. Each round runs every case in fixture order, with a fresh drafting session for each attempt. Each JSONL record includes its one-based `attempt` and the requested `repeat_count`. Treat records from older runs without these fields as one attempt. The generated/failed counts cover all attempts; three cases with three repeats produce nine records when the run completes.
+
+Keep the prompt, model, presets, and fixtures fixed throughout a repeated run. Review every attempt, including failures, and report factual-grounding failures per case as well as generation errors. Do not infer reliable performance from a single successful output.
+
+Local results and review files belong in `evaluations/results/`, which is excluded from Git and Docker build contexts. A separate review JSON file can identify its source result file and SHA-256 digest, rubric version, reviewer, and case/attempt pairs. Label assistant reviews as AI-assisted assessments. Preserve the generated drafts when adding review findings.
+
 This initial set covers one style and three drafting scenarios. It does not establish quality across other styles, custom profiles, languages, or models. Evaluate polishing separately with fixed original drafts containing facts, numbers, dates, negations, and links whose meaning must survive the rewrite. No live model results or quality scores are recorded by these fixture files.
