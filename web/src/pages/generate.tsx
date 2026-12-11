@@ -40,6 +40,10 @@ export function GeneratePage({ contact, onCreated }: { contact: Contact | null, 
     extracting ? 'Cancel résumé extraction and discard unsaved changes?' : 'Discard your unsaved résumé and email changes?')
   const choices = (contacts.data?.items ?? []).filter((item) => item.status === 'confirmed')
   if (selected && !choices.some((item) => item.id === selected.id)) choices.unshift(selected)
+  const sharedData = ['your résumé text', selectedProvider ? "selected contact's details" : 'contact details']
+  if (selected?.company_id) sharedData.push('linked company details and saved research')
+  if (usingCustomProfile) sharedData.push(selectedProvider ? 'selected writing profile' : 'writing profile')
+  const dataDescription = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(sharedData)
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -80,10 +84,11 @@ export function GeneratePage({ contact, onCreated }: { contact: Contact | null, 
         </div>
         <div>
           <label htmlFor="draft-contact" className="block text-sm font-medium">Contact</label>
-          <select id="draft-contact" className="field mt-2" required disabled={busy} value={selected?.id ?? ''} onChange={(event) => setSelected(choices.find((item) => item.id === event.target.value) ?? null)}>
+          <select id="draft-contact" className="field mt-2" required disabled={busy} value={selected?.id ?? ''} aria-describedby={mode === 'generate' && selected?.company_id ? 'company-context-notice' : undefined} onChange={(event) => setSelected(choices.find((item) => item.id === event.target.value) ?? null)}>
             <option value="">Select a confirmed contact</option>
             {choices.map((item) => <option key={item.id} value={item.id}>{item.name} — {item.email || 'missing email'}</option>)}
           </select>
+          {mode === 'generate' && selected?.company_id && <p id="company-context-notice" className="mt-2 text-sm leading-6 text-muted-foreground">This draft includes the linked company’s details and up to 20 most recently saved research findings.</p>}
         </div>
         <PageControls offset={offset} hasMore={contacts.data?.has_more ?? false} loading={contacts.loading || busy} onPage={setOffset} onRefresh={contacts.reload} />
         {contacts.loading && <p role="status">Loading contacts…</p>}
@@ -103,12 +108,8 @@ export function GeneratePage({ contact, onCreated }: { contact: Contact | null, 
               {selectedProvider && <p className="mt-2 break-words text-sm text-muted-foreground">Model: {selectedProvider.model}</p>}
               <p id="provider-data-notice" className="mt-2 text-sm leading-6 text-muted-foreground">
                 {selectedProvider
-                  ? usingCustomProfile
-                    ? `Generating this draft sends your résumé text, selected contact's details, and selected writing profile to ${selectedProvider.name}.`
-                    : `Generating this draft sends your résumé text and selected contact's details to ${selectedProvider.name}.`
-                  : usingCustomProfile
-                    ? 'Choose which provider receives your résumé text, contact details, and writing profile.'
-                    : 'Choose which provider receives your résumé text and contact details.'}
+                  ? `Generating this draft sends ${dataDescription} to ${selectedProvider.name}.`
+                  : `Choose which provider receives ${dataDescription}.`}
               </p>
               {selectedProvider?.id === 'openrouter' && <p className="mt-2 text-sm leading-6 text-muted-foreground">OpenRouter forwards this information to the provider serving your selected model.</p>}
             </div>}

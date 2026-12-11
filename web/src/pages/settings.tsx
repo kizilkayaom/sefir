@@ -95,7 +95,7 @@ export function SettingsPage({ onDeleted }: { onDeleted: () => void }) {
       </section>
       <section className="mt-6 space-y-4 rounded-xl border bg-card p-6">
         <h2 className="text-xl font-semibold">Your workspace and data</h2>
-        <p className="text-sm leading-6 text-muted-foreground">This instance stores your account, contacts, draft versions, delivery records, and Gmail connection. AI drafting sends your supplied résumé text and contact details to your selected provider. OpenRouter also forwards them to the provider serving your selected model. Approved emails are sent through Gmail.</p>
+        <p className="text-sm leading-6 text-muted-foreground">This instance stores your account, contacts, companies, saved research, writing profiles, draft versions, delivery records, and Gmail connection. AI drafting sends your supplied résumé text and contact details to your selected provider. Linked company details, saved research, and your selected custom writing profile are included when applicable. OpenRouter forwards this information to the provider serving your selected model. Approved emails are sent through Gmail.</p>
         <p className="text-sm leading-6 text-muted-foreground">Sefir is open source under Apache-2.0. You can run your own installation and inspect the code.</p>
         <div className="flex flex-wrap gap-x-5 gap-y-3 text-sm font-medium text-primary">
           <a href="#self-host" className="rounded underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring">About self-hosting</a>

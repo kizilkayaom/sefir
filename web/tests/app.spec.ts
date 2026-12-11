@@ -7,12 +7,14 @@ const contact = {
   name: 'Alex Example',
   email: 'alex@example.com',
   organization: 'Example team',
-  company_id: null,
+  company_id: null as string | null,
   role: 'Engineer',
   context: '',
   status: 'confirmed',
   created_at: '2026-10-28T09:00:00Z',
 }
+const linkedContact = { ...contact, company_id: '22222222-2222-4222-8222-222222222222' }
+const companyContextNotice = 'This draft includes the linked company’s details and up to 20 most recently saved research findings.'
 const draft = {
   draft_id: '11111111-1111-4111-8111-111111111111',
   version: 1,
@@ -895,6 +897,156 @@ test('résumé uploads return to sign in when the session expires', async ({ pag
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Résumé text', { exact: true })).toHaveCount(0)
   expect(state.generationRequests).toHaveLength(0)
+})
+
+test('company-aware drafting notices follow the selected contact and keep company data out of requests', async ({ page }) => {
+  const state = await mockAPI(page)
+  const unlinkedContact = { ...contact, id: '77777777-7777-4777-8777-777777777777', name: 'Jordan Example' }
+  state.contacts = [linkedContact, unlinkedContact]
+  await page.goto('/#new')
+  const picker = page.getByLabel('Contact', { exact: true })
+  const notice = page.locator('#provider-data-notice')
+  const companyNotice = page.getByText(companyContextNotice, { exact: true })
+  await expect(notice).toHaveText("Generating this draft sends your résumé text and selected contact's details to Cohere.")
+  await expect(companyNotice).toHaveCount(0)
+  await picker.selectOption(linkedContact.id)
+  await expect(companyNotice).toBeVisible()
+  await expect(picker).toHaveAttribute('aria-describedby', 'company-context-notice')
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, and linked company details and saved research to Cohere.")
+  await picker.selectOption(unlinkedContact.id)
+  await expect(companyNotice).toHaveCount(0)
+  await expect(picker).not.toHaveAttribute('aria-describedby', 'company-context-notice')
+  await expect(notice).toHaveText("Generating this draft sends your résumé text and selected contact's details to Cohere.")
+  await picker.selectOption(linkedContact.id)
+  await expect(companyNotice).toBeVisible()
+  await picker.selectOption('')
+  await expect(companyNotice).toHaveCount(0)
+  await expect(notice).not.toContainText('linked company')
+  await picker.selectOption(linkedContact.id)
+  await page.getByLabel('Résumé text').fill('Fictional resume for automated testing.')
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click()
+  await expect(page.getByRole('heading', { name: draft.subject })).toBeVisible()
+  expect(state.generationRequests).toEqual([{
+    contact_id: linkedContact.id,
+    cv_text: 'Fictional resume for automated testing.',
+    provider: 'cohere',
+    preset_id: 'prof',
+  }])
+  expect(state.approvalRequests).toHaveLength(0)
+})
+
+test('company-aware drafting notices combine linked research and custom writing profiles', async ({ page }) => {
+  const state = await mockAPI(page)
+  const unlinkedContact = { ...contact, id: '77777777-7777-4777-8777-777777777777', name: 'Jordan Example' }
+  state.contacts = [linkedContact, unlinkedContact]
+  state.writingProfiles = [writingProfile]
+  await page.goto('/#new')
+  const contactPicker = page.getByLabel('Contact', { exact: true })
+  const style = page.getByLabel('Writing style', { exact: true })
+  const notice = page.locator('#provider-data-notice')
+  await contactPicker.selectOption(linkedContact.id)
+  await style.selectOption('custom')
+  await page.getByLabel('Custom writing profile', { exact: true }).selectOption(writingProfile.profile_id)
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, linked company details and saved research, and selected writing profile to Cohere.")
+  await expect(page.getByText(companyContextNotice, { exact: true })).toBeVisible()
+  await contactPicker.selectOption(unlinkedContact.id)
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, and selected writing profile to Cohere.")
+  await expect(page.getByText(companyContextNotice, { exact: true })).toHaveCount(0)
+  await contactPicker.selectOption(linkedContact.id)
+  await style.selectOption('formal')
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, and linked company details and saved research to Cohere.")
+  await style.selectOption('custom')
+  await expect(page.getByLabel('Custom writing profile', { exact: true })).toHaveValue(writingProfile.profile_id)
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, linked company details and saved research, and selected writing profile to Cohere.")
+  await page.getByLabel('Résumé text').fill('Fictional resume for automated testing.')
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click()
+  await expect(page.getByRole('heading', { name: draft.subject })).toBeVisible()
+  expect(state.generationRequests).toEqual([{
+    contact_id: linkedContact.id,
+    cv_text: 'Fictional resume for automated testing.',
+    provider: 'cohere',
+    profile_id: writingProfile.profile_id,
+  }])
+  expect(state.approvalRequests).toHaveLength(0)
+})
+
+test('company-aware drafting notices follow provider selection including OpenRouter', async ({ page }) => {
+  const state = await mockAPI(page)
+  state.contacts = [linkedContact]
+  state.defaultProvider = null
+  state.writingProfiles = [writingProfile]
+  await page.goto('/#new')
+  await page.getByLabel('Contact', { exact: true }).selectOption(linkedContact.id)
+  const provider = page.getByLabel('AI provider')
+  const notice = page.locator('#provider-data-notice')
+  const forwarding = page.getByText('OpenRouter forwards this information to the provider serving your selected model.', { exact: true })
+  await expect(provider).toHaveValue('')
+  await expect(notice).toHaveText('Choose which provider receives your résumé text, contact details, and linked company details and saved research.')
+  await expect(forwarding).toHaveCount(0)
+  await page.getByLabel('Writing style', { exact: true }).selectOption('custom')
+  await expect(notice).toHaveText('Choose which provider receives your résumé text, contact details, linked company details and saved research, and writing profile.')
+  await page.getByLabel('Writing style', { exact: true }).selectOption('prof')
+  for (const choice of [...state.providers, state.providers[0]]) {
+    await provider.selectOption(choice.id)
+    await expect(notice).toHaveText(`Generating this draft sends your résumé text, selected contact's details, and linked company details and saved research to ${choice.name}.`)
+    await expect(page.getByText(`Model: ${choice.model}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(companyContextNotice, { exact: true })).toBeVisible()
+    if (choice.id === 'openrouter') {
+      await expect(forwarding).toBeVisible()
+    } else {
+      await expect(forwarding).toHaveCount(0)
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(notice).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(state.generationRequests).toHaveLength(0)
+  expect(state.approvalRequests).toHaveLength(0)
+})
+
+test('company-aware drafting notices disappear in manual mode and return in AI mode', async ({ page }) => {
+  const state = await mockAPI(page)
+  state.contacts = [linkedContact]
+  state.writingProfiles = [writingProfile]
+  await page.goto('/#new')
+  await page.getByLabel('Contact', { exact: true }).selectOption(linkedContact.id)
+  await page.getByLabel('AI provider').selectOption('openrouter')
+  await page.getByLabel('Writing style', { exact: true }).selectOption('custom')
+  await page.getByLabel('Custom writing profile', { exact: true }).selectOption(writingProfile.profile_id)
+  const notice = page.locator('#provider-data-notice')
+  const companyNotice = page.getByText(companyContextNotice, { exact: true })
+  const forwarding = page.getByText('OpenRouter forwards this information to the provider serving your selected model.', { exact: true })
+  await expect(notice).toBeVisible()
+  await expect(companyNotice).toBeVisible()
+  await expect(forwarding).toBeVisible()
+  await page.getByRole('button', { name: 'Write yourself', exact: true }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(companyNotice).toHaveCount(0)
+  await expect(forwarding).toHaveCount(0)
+  await expect(page.getByLabel('Contact', { exact: true })).not.toHaveAttribute('aria-describedby', 'company-context-notice')
+  await expect(page.getByLabel('AI provider')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Generate with AI', exact: true }).click()
+  await expect(page.getByLabel('AI provider')).toHaveValue('openrouter')
+  await expect(page.getByLabel('Custom writing profile', { exact: true })).toHaveValue(writingProfile.profile_id)
+  await expect(notice).toHaveText("Generating this draft sends your résumé text, selected contact's details, linked company details and saved research, and selected writing profile to OpenRouter.")
+  await expect(companyNotice).toBeVisible()
+  await expect(forwarding).toBeVisible()
+  await page.getByRole('button', { name: 'Write yourself', exact: true }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(companyNotice).toHaveCount(0)
+  await expect(forwarding).toHaveCount(0)
+  await page.getByLabel('Subject', { exact: true }).fill('A manual draft')
+  await page.getByRole('textbox', { name: 'Email body' }).fill('A fictional introduction.')
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'A manual draft' })).toBeVisible()
+  expect(state.manualRequest).toMatchObject({
+    contact_id: linkedContact.id,
+    subject: 'A manual draft',
+    body: 'A fictional introduction.',
+  })
+  expect(Object.keys(state.manualRequest!).sort()).toEqual(['body', 'body_html', 'contact_id', 'subject'])
+  expect(state.generationRequests).toHaveLength(0)
+  expect(state.approvalRequests).toHaveLength(0)
 })
 
 test('draft generation uses the selected custom writing profile', async ({ page }) => {

@@ -108,8 +108,8 @@ export function LandingPage({ session }: { session: Session }) {
           <div className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
             <h2 id="data-title" className="text-3xl font-semibold tracking-tight">Know where your data goes.</h2>
             <div className="mt-8 grid gap-8 md:grid-cols-3">
-              <div><h3 className="font-semibold">Saved on your instance</h3><p className="mt-3 text-sm leading-7 text-muted-foreground">Your account, contacts, draft versions, delivery records, and Gmail connection are stored on the instance you use.</p></div>
-              <div><h3 className="font-semibold">AI when you choose it</h3><p className="mt-3 text-sm leading-7 text-muted-foreground">Generating a draft sends the résumé text and contact details you provide to your selected AI provider. Choose from the providers enabled on your installation, or write an email yourself without a model call.</p></div>
+              <div><h3 className="font-semibold">Saved on your instance</h3><p className="mt-3 text-sm leading-7 text-muted-foreground">Your account, contacts, companies, saved research, writing profiles, draft versions, delivery records, and Gmail connection are stored on the instance you use.</p></div>
+              <div><h3 className="font-semibold">AI when you choose it</h3><p className="mt-3 text-sm leading-7 text-muted-foreground">Generating a draft sends the résumé text and contact details you provide to your selected AI provider. Linked company details, saved research, and your selected custom writing profile are included when applicable. OpenRouter forwards this information to the provider serving your selected model. Choose from the providers enabled on your installation, or write an email yourself without a model call.</p></div>
               <div><h3 className="font-semibold">Your approval comes first</h3><p className="mt-3 text-sm leading-7 text-muted-foreground">Review the recipient and exact draft version before sending through Gmail. Google sign-in and permission to send email are separate connections.</p></div>
             </div>
           </div>
