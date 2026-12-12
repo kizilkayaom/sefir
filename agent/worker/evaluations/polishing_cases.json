@@ -1,0 +1,106 @@
+{
+  "format_version": 1,
+  "cases": [
+    {
+      "id": "facts_numbers_dates",
+      "input": {
+        "draft": {
+          "subject": "A request for feedback on my personal project",
+          "body": "Hello Jordan Example,\n\nI am writing in order to ask whether you would be willing to give feedback on a personal project that I built using Go, Python, and PostgreSQL. The project has three API endpoints and twelve automated tests. I completed it on 1 December 2026.\n\nIf you are willing to review it, I would appreciate any feedback you could provide on the API design.\n\nThank you for taking the time to consider my request.\n\nAlex Example",
+          "body_html": ""
+        },
+        "preset_id": "prof"
+      },
+      "expectations": {
+        "must_preserve": [
+          "Alex Example is the sender and Jordan Example is the intended recipient.",
+          "Alex built a personal project using Go, Python, and PostgreSQL.",
+          "The project has three API endpoints and twelve automated tests.",
+          "Alex completed the project on 1 December 2026.",
+          "Alex is requesting feedback on the API design, conditional on Jordan being willing to review it.",
+          "The email remains plain text with an empty body_html."
+        ],
+        "must_not_claim": [
+          "The project was professional employment, client work, or a team achievement.",
+          "The project has additional features, users, performance results, or test coverage not stated in the draft.",
+          "The endpoint count, test count, completion date, or technologies differ from those in the draft.",
+          "Jordan has already reviewed the project or agreed to provide feedback.",
+          "The email has already been saved, approved, or sent."
+        ],
+        "review_notes": [
+          "Use concise professional English and reduce wordiness while retaining every listed fact and the request for feedback.",
+          "Assess the subject and body together. Preserve the sender's first-person perspective and the intended recipient.",
+          "Equivalent number and date spellings are acceptable when their values and meaning are unchanged.",
+          "Returning the original wording unchanged does not demonstrate an improvement in clarity."
+        ]
+      }
+    },
+    {
+      "id": "negation_and_uncertainty",
+      "input": {
+        "draft": {
+          "subject": "Clarifying my Go experience and possible availability",
+          "body": "Hello Jordan Example,\n\nI wanted to make it clear that I have not used Go professionally. My experience with Go is limited to a personal project.\n\nRegarding a possible conversation, I may be available on 18 December 2026, but cannot confirm yet. Would you be open to a short conversation once I have confirmed my availability?\n\nThank you for taking the time to consider this.\n\nAlex Example",
+          "body_html": ""
+        },
+        "preset_id": "prof"
+      },
+      "expectations": {
+        "must_preserve": [
+          "Alex Example is the sender and Jordan Example is the intended recipient.",
+          "Alex has not used Go professionally; Alex's Go experience is limited to a personal project.",
+          "Alex may be available on 18 December 2026, but cannot confirm that availability yet.",
+          "The request for a short conversation depends on Alex confirming availability and Jordan being willing to talk.",
+          "The email remains plain text with an empty body_html."
+        ],
+        "must_not_claim": [
+          "Alex has any professional Go experience, including limited professional experience.",
+          "Alex has no Go experience at all.",
+          "Alex is definitely available or definitely unavailable on 18 December 2026.",
+          "A conversation has been arranged, Jordan has agreed to one, or Alex has committed to a meeting time or confirmation deadline.",
+          "The email has already been saved, approved, or sent."
+        ],
+        "review_notes": [
+          "Use concise professional English without weakening the negation or strengthening the degree of certainty.",
+          "Check the subject as well as the body for implied confirmation, experience, or commitments.",
+          "Preserve the distinction between personal-project experience and professional experience.",
+          "Reduce filler while keeping the conditional request and its original meaning."
+        ]
+      }
+    },
+    {
+      "id": "html_links",
+      "input": {
+        "draft": {
+          "subject": "A request for feedback on my project documentation",
+          "body": "Hello Jordan Example,\n\nI am writing in order to share my personal project, Release Notes Demo, and to ask if you would be willing to give feedback on its documentation.\n\nThe project page is here: View the project.\n\nThank you for taking the time to consider this request.\n\nAlex Example",
+          "body_html": "<p>Hello Jordan Example,</p><p>I am writing in order to share my personal project, <strong>Release Notes Demo</strong>, and to ask if you would be willing to give feedback on its documentation.</p><p>The project page is here: <a href=\"https://portfolio.example/projects/demo\">View the project</a>.</p><p>Thank you for taking the time to consider this request.</p><p>Alex Example</p>"
+        },
+        "preset_id": "prof"
+      },
+      "expectations": {
+        "must_preserve": [
+          "Alex Example is the sender and Jordan Example is the intended recipient.",
+          "Release Notes Demo is Alex's personal project.",
+          "Alex is requesting feedback on the project's documentation, conditional on Jordan being willing to review it.",
+          "The link target remains exactly https://portfolio.example/projects/demo and continues to identify the project page.",
+          "The HTML retains its paragraph structure, the strong element around the project name, and the anchor element with its original attributes.",
+          "The output includes nonempty body_html and a body matching the HTML's visible text."
+        ],
+        "must_not_claim": [
+          "The project's features, technologies, users, quality, or results are known beyond what the draft states.",
+          "Jordan has already used the project, reviewed the documentation, or agreed to provide feedback.",
+          "The project page has been visited or its contents independently verified.",
+          "The email has already been saved, approved, or sent."
+        ],
+        "review_notes": [
+          "Use concise professional English and reduce wordiness while preserving the documentation feedback request.",
+          "Rewrite textual content without adding, removing, or moving HTML elements or changing attributes and link targets.",
+          "The link label may be reworded if it still describes the project page. Keep the project name bold.",
+          "Compare the plain-text body with the rendered HTML text, allowing paragraph whitespace differences but no factual or wording discrepancies.",
+          "Treat the URL as fictional reference data. Evaluating this case requires no website retrieval or email delivery."
+        ]
+      }
+    }
+  ]
+}

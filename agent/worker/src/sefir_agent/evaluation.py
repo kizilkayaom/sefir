@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sefir_agent.company_context import parse_company_context
+from sefir_agent.polishing_validation import HTMLStructureParser
 from sefir_agent.providers import (
     PROVIDERS,
     ProviderConfigurationError,
@@ -100,6 +101,109 @@ def load_drafting_cases(path: Path) -> list[dict[str, object]]:
         }:
             raise ValueError(
                 f"{label} expectations must contain exactly allowed_facts, must_not_claim, and review_notes."
+            )
+        for field, values in expectations.items():
+            if (
+                not isinstance(values, list)
+                or not values
+                or any(
+                    not isinstance(value, str) or not value.strip() for value in values
+                )
+            ):
+                raise ValueError(
+                    f"{label} expectations.{field} must be a nonempty list of nonempty strings."
+                )
+
+    return cases
+
+
+def load_polishing_cases(path: Path) -> list[dict[str, object]]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ValueError("Polishing fixtures must use UTF-8 encoding.") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Polishing fixtures contain invalid JSON at line {exc.lineno}, column {exc.colno}."
+        ) from exc
+
+    if not isinstance(document, dict) or set(document) != {"format_version", "cases"}:
+        raise ValueError(
+            "Polishing fixtures must contain exactly format_version and cases."
+        )
+    if type(document["format_version"]) is not int or document["format_version"] != 1:
+        raise ValueError("Polishing fixture format_version must be the integer 1.")
+
+    cases = document["cases"]
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Polishing fixture cases must be a nonempty list.")
+
+    seen_ids = set()
+    for index, case in enumerate(cases, start=1):
+        label = f"Case {index}"
+        if not isinstance(case, dict) or set(case) != {"id", "input", "expectations"}:
+            raise ValueError(
+                f"{label} must contain exactly id, input, and expectations."
+            )
+        case_id = case["id"]
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(f"{label} id must be a nonempty string.")
+        label = f"Case {index} ({case_id!r})"
+        if case_id in seen_ids:
+            raise ValueError(f"{label} has a duplicate id.")
+        seen_ids.add(case_id)
+
+        inputs = case["input"]
+        if not isinstance(inputs, dict) or set(inputs) != {"draft", "preset_id"}:
+            raise ValueError(f"{label} input must contain exactly draft and preset_id.")
+
+        preset_id = inputs["preset_id"]
+        if not isinstance(preset_id, str) or not preset_id.strip():
+            raise ValueError(f"{label} input.preset_id must be a nonempty string.")
+        try:
+            get_tone_preset(preset_id)
+        except ValueError as exc:
+            raise ValueError(
+                f"{label} input.preset_id must identify a supported tone preset."
+            ) from exc
+
+        draft = inputs["draft"]
+        if not isinstance(draft, dict) or set(draft) != {
+            "subject",
+            "body",
+            "body_html",
+        }:
+            raise ValueError(
+                f"{label} input.draft must contain exactly subject, body, and body_html."
+            )
+        for field in ("subject", "body", "body_html"):
+            value = draft[field]
+            if not isinstance(value, str) or (
+                field != "body_html" and not value.strip()
+            ):
+                requirement = (
+                    "a string" if field == "body_html" else "a nonempty string"
+                )
+                raise ValueError(f"{label} input.draft.{field} must be {requirement}.")
+        body_html = draft["body_html"]
+        if body_html:
+            parser = HTMLStructureParser()
+            try:
+                parser.feed(body_html)
+                parser.close()
+            except ValueError as exc:
+                raise ValueError(
+                    f"{label} input.draft.body_html has invalid HTML structure."
+                ) from exc
+
+        expectations = case["expectations"]
+        if not isinstance(expectations, dict) or set(expectations) != {
+            "must_preserve",
+            "must_not_claim",
+            "review_notes",
+        }:
+            raise ValueError(
+                f"{label} expectations must contain exactly must_preserve, must_not_claim, and review_notes."
             )
         for field, values in expectations.items():
             if (
