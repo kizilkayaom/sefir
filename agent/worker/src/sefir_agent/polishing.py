@@ -13,6 +13,10 @@ from sefir_agent.schemas import PolishedEmail
 from sefir_agent.styles import CustomWritingProfile, get_tone_preset
 
 
+class InvalidPolishError(RuntimeError):
+    pass
+
+
 def create_polishing_agent(
     provider_id: str | None = None,
     preset_id: str | None = None,
@@ -86,6 +90,15 @@ async def polish_email(
     preset_id: str | None = None,
     custom_profile: CustomWritingProfile | None = None,
 ) -> PolishedEmail:
+    original_parser = None
+    if draft.body_html:
+        original_parser = HTMLStructureParser()
+        try:
+            original_parser.feed(draft.body_html)
+            original_parser.close()
+        except ValueError as exc:
+            raise RuntimeError("Invalid email HTML structure") from exc
+
     message = build_polish_message(draft, custom_profile=custom_profile)
     response_text = ""
     async with InMemoryRunner(
@@ -105,6 +118,8 @@ async def polish_email(
             user_id="local", session_id=session.id, new_message=message
         ):
             if event.error_code:
+                if event.error_code == "MODEL_RETURNED_NO_CONTENT":
+                    raise InvalidPolishError("Agent returned no polished email")
                 raise RuntimeError("Email polishing failed")
             if event.is_final_response() and event.content:
                 text = "".join(
@@ -116,28 +131,25 @@ async def polish_email(
                     response_text = text
 
     if not response_text:
-        raise RuntimeError("Agent returned no polished email")
+        raise InvalidPolishError("Agent returned no polished email")
 
     try:
         polished = PolishedEmail.model_validate_json(response_text)
     except ValidationError as exc:
-        raise RuntimeError("Agent returned an invalid polished email") from exc
+        raise InvalidPolishError("Agent returned an invalid polished email") from exc
 
     if bool(draft.body_html) != bool(polished.body_html):
-        raise RuntimeError("Agent changed the email format")
+        raise InvalidPolishError("Agent changed the email format")
 
-    if draft.body_html:
-        original_parser = HTMLStructureParser()
+    if original_parser is not None:
         polished_parser = HTMLStructureParser()
         try:
-            original_parser.feed(draft.body_html)
-            original_parser.close()
             polished_parser.feed(polished.body_html)
             polished_parser.close()
         except ValueError as exc:
-            raise RuntimeError("Invalid email HTML structure") from exc
+            raise InvalidPolishError("Invalid email HTML structure") from exc
 
         if original_parser.tokens != polished_parser.tokens:
-            raise RuntimeError("Agent changed the email HTML structure or links")
+            raise InvalidPolishError("Agent changed the email HTML structure or links")
 
     return polished

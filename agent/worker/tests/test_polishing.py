@@ -136,10 +136,12 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
                 self.completion.return_value = self.response(content)
 
                 with self.assertRaisesRegex(
-                    RuntimeError, "^Agent returned an invalid polished email$"
+                    self.polishing.InvalidPolishError,
+                    "^Agent returned an invalid polished email$",
                 ) as raised:
                     await self.polishing.polish_email(self.draft, provider_id="cohere")
 
+                self.assertIsInstance(raised.exception, RuntimeError)
                 self.assertIsInstance(raised.exception.__cause__, ValidationError)
                 self.assertEqual(self.draft.model_dump(), original)
                 self.completion.assert_awaited_once()
@@ -151,7 +153,10 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
                 self.completion.reset_mock()
                 self.completion.return_value = self.response(content)
 
-                with self.assertRaisesRegex(RuntimeError, "^Email polishing failed$"):
+                with self.assertRaisesRegex(
+                    self.polishing.InvalidPolishError,
+                    "^Agent returned no polished email$",
+                ):
                     await self.polishing.polish_email(self.draft, provider_id="cohere")
 
                 self.assertEqual(self.draft.model_dump(), original)
@@ -177,7 +182,8 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
                         self.polishing.InMemoryRunner, "run_async", side_effect=events
                     ) as run,
                     self.assertRaisesRegex(
-                        RuntimeError, "^Agent returned no polished email$"
+                        self.polishing.InvalidPolishError,
+                        "^Agent returned no polished email$",
                     ),
                 ):
                     await self.polishing.polish_email(self.draft, provider_id="cohere")
@@ -198,30 +204,44 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
             await self.polishing.polish_email(self.draft, provider_id="cohere")
 
         self.assertNotIn(str(error), str(raised.exception))
+        self.assertNotIsInstance(raised.exception, self.polishing.InvalidPolishError)
         self.assertEqual(self.draft.model_dump(), original)
         self.completion.assert_awaited_once()
 
-    async def test_agent_error_event_hides_private_details(self) -> None:
+    async def test_agent_error_events_classify_failures_and_hide_private_details(
+        self,
+    ) -> None:
         original = self.draft.model_dump()
         private_details = "Fictional private provider details"
 
-        async def events(**kwargs):
-            yield SimpleNamespace(
-                error_code="mock_provider_error", error_message=private_details
-            )
-
-        with (
-            patch.object(
-                self.polishing.InMemoryRunner, "run_async", side_effect=events
-            ) as run,
-            self.assertRaisesRegex(RuntimeError, "^Email polishing failed$") as raised,
+        for error_code, error_type, message in (
+            ("mock_provider_error", RuntimeError, "^Email polishing failed$"),
+            (
+                "MODEL_RETURNED_NO_CONTENT",
+                self.polishing.InvalidPolishError,
+                "^Agent returned no polished email$",
+            ),
         ):
-            await self.polishing.polish_email(self.draft, provider_id="cohere")
+            with self.subTest(error_code=error_code):
 
-        self.assertNotIn(private_details, str(raised.exception))
-        self.assertEqual(self.draft.model_dump(), original)
-        run.assert_called_once()
-        self.completion.assert_not_awaited()
+                async def events(error_code=error_code, **kwargs):
+                    yield SimpleNamespace(
+                        error_code=error_code, error_message=private_details
+                    )
+
+                with (
+                    patch.object(
+                        self.polishing.InMemoryRunner, "run_async", side_effect=events
+                    ) as run,
+                    self.assertRaisesRegex(error_type, message) as raised,
+                ):
+                    await self.polishing.polish_email(self.draft, provider_id="cohere")
+
+                self.assertIs(type(raised.exception), error_type)
+                self.assertNotIn(private_details, str(raised.exception))
+                self.assertEqual(self.draft.model_dump(), original)
+                run.assert_called_once()
+                self.completion.assert_not_awaited()
 
     async def test_changed_html_structure_or_links_are_rejected(self) -> None:
         for name, body_html, suggested_html in (
@@ -261,46 +281,58 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 with self.assertRaisesRegex(
-                    RuntimeError, "^Agent changed the email HTML structure or links$"
+                    self.polishing.InvalidPolishError,
+                    "^Agent changed the email HTML structure or links$",
                 ):
                     await self.polishing.polish_email(self.draft, provider_id="cohere")
 
                 self.assertEqual(self.draft.model_dump(), original)
                 self.completion.assert_awaited_once()
 
-    async def test_invalid_nesting_in_original_or_suggestion_is_rejected(self) -> None:
+    async def test_invalid_original_html_is_rejected_before_generation(self) -> None:
         for invalid_html in (
             "<p>Hello <strong>Alex</p></strong>",
             "<p>Hello Alex.",
         ):
-            for invalid_side in ("original", "suggestion"):
-                with self.subTest(html=invalid_html, side=invalid_side):
-                    self.draft.body_html = (
-                        invalid_html
-                        if invalid_side == "original"
-                        else "<p>Hello Alex.</p>"
-                    )
-                    original = self.draft.model_dump()
-                    self.suggestion["body_html"] = (
-                        invalid_html
-                        if invalid_side == "suggestion"
-                        else "<p>Hi Alex.</p>"
-                    )
-                    self.completion.reset_mock()
-                    self.completion.return_value = self.response(
-                        json.dumps(self.suggestion)
-                    )
+            with self.subTest(html=invalid_html):
+                self.draft.body_html = invalid_html
+                original = self.draft.model_dump()
 
-                    with self.assertRaisesRegex(
-                        RuntimeError, "^Invalid email HTML structure$"
-                    ) as raised:
-                        await self.polishing.polish_email(
-                            self.draft, provider_id="cohere"
-                        )
+                with self.assertRaisesRegex(
+                    RuntimeError, "^Invalid email HTML structure$"
+                ) as raised:
+                    await self.polishing.polish_email(self.draft, provider_id="cohere")
 
-                    self.assertIsInstance(raised.exception.__cause__, ValueError)
-                    self.assertEqual(self.draft.model_dump(), original)
-                    self.completion.assert_awaited_once()
+                self.assertNotIsInstance(
+                    raised.exception, self.polishing.InvalidPolishError
+                )
+                self.assertIsInstance(raised.exception.__cause__, ValueError)
+                self.assertEqual(self.draft.model_dump(), original)
+                self.completion.assert_not_awaited()
+
+    async def test_invalid_suggestion_html_is_rejected(self) -> None:
+        for invalid_html in (
+            "<p>Hi <strong>Alex</p></strong>",
+            "<p>Hi Alex.",
+        ):
+            with self.subTest(html=invalid_html):
+                self.draft.body_html = "<p>Hello Alex.</p>"
+                original = self.draft.model_dump()
+                self.suggestion["body_html"] = invalid_html
+                self.completion.reset_mock()
+                self.completion.return_value = self.response(
+                    json.dumps(self.suggestion)
+                )
+
+                with self.assertRaisesRegex(
+                    self.polishing.InvalidPolishError,
+                    "^Invalid email HTML structure$",
+                ) as raised:
+                    await self.polishing.polish_email(self.draft, provider_id="cohere")
+
+                self.assertIsInstance(raised.exception.__cause__, ValueError)
+                self.assertEqual(self.draft.model_dump(), original)
+                self.completion.assert_awaited_once()
 
     async def test_changed_email_format_is_rejected(self) -> None:
         for body_html, suggested_html in (
@@ -317,7 +349,8 @@ class PolishingTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 with self.assertRaisesRegex(
-                    RuntimeError, "^Agent changed the email format$"
+                    self.polishing.InvalidPolishError,
+                    "^Agent changed the email format$",
                 ):
                     await self.polishing.polish_email(self.draft, provider_id="cohere")
 

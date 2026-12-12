@@ -333,6 +333,85 @@ async def run_drafting_evaluation(
     return summary
 
 
+async def run_polishing_evaluation(
+    cases_path: Path,
+    output_path: Path,
+    provider_id: str,
+    repeat: int = 1,
+) -> dict[str, int]:
+    if type(repeat) is not int or repeat < 1:
+        raise ValueError("Repeat count must be a positive integer.")
+    cases = load_polishing_cases(cases_path)
+    if not isinstance(provider_id, str) or not provider_id.strip():
+        raise ProviderConfigurationError(
+            "Choose an explicit AI provider for evaluation."
+        )
+
+    from sefir_agent.polishing import InvalidPolishError, polish_email
+    from sefir_agent.schemas import PolishedEmail
+
+    prepared = []
+    for case in cases:
+        inputs = case["input"]
+        try:
+            draft = PolishedEmail.model_validate(inputs["draft"])
+        except ValueError as exc:
+            raise ValueError(
+                f"Case {case['id']!r} has invalid polishing input."
+            ) from exc
+        preset = get_tone_preset(inputs["preset_id"])
+        prepared.append((case, draft, preset))
+
+    provider = resolve_provider(provider_id)
+    model = provider.model()
+    commit, dirty = await asyncio.to_thread(_repository_state)
+    summary = {"succeeded": 0, "failed": 0}
+
+    with output_path.open("x", encoding="utf-8", newline="\n") as output:
+        for attempt in range(1, repeat + 1):
+            for case, draft, preset in prepared:
+                record = {
+                    "task": "polishing",
+                    "case_id": case["id"],
+                    "attempt": attempt,
+                    "repeat_count": repeat,
+                    "fixture_format_version": 1,
+                    "rubric_version": 1,
+                    "repository_commit": commit,
+                    "working_tree_dirty": dirty,
+                    "provider": provider.id,
+                    "model": model,
+                    "preset_id": preset.id,
+                    "preset_revision": preset.revision,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "original_draft": case["input"]["draft"],
+                    "polished_draft": None,
+                    "error": None,
+                    "review": None,
+                }
+                try:
+                    async with asyncio.timeout(120):
+                        polished = await polish_email(
+                            draft=draft.model_copy(deep=True),
+                            provider_id=provider.id,
+                            preset_id=preset.id,
+                        )
+                except TimeoutError:
+                    record["error"] = "timeout"
+                except InvalidPolishError:
+                    record["error"] = "invalid_output"
+                except Exception:
+                    record["error"] = "generation_failed"
+                else:
+                    record["polished_draft"] = polished.model_dump()
+                record["status"] = "succeeded" if record["error"] is None else "failed"
+                output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                output.flush()
+                summary[record["status"]] += 1
+
+    return summary
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="sefir-evaluate",
