@@ -415,11 +415,12 @@ async def run_polishing_evaluation(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="sefir-evaluate",
-        description="Run live AI draft evaluations and save results for manual review.",
+        description="Run live AI drafting and polishing evaluations for manual review.",
         epilog=(
             "Set provider API keys in your environment; .env files are not loaded "
             "automatically. Run from a Sefir Git checkout. The output directory "
-            "must already exist. Generated drafts still need scoring against the rubric."
+            "must already exist. Evaluation outputs still need scoring against the "
+            "corresponding rubric."
         ),
         allow_abbrev=False,
     )
@@ -444,16 +445,25 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="Number of attempts per case, at least 1 (default: 1)",
     )
+    parser.add_argument(
+        "--task",
+        choices=("drafting", "polishing"),
+        default="drafting",
+        help="Evaluation task to run (default: drafting)",
+    )
     args = parser.parse_args(argv)
     if args.repeat < 1:
         parser.error("--repeat must be a positive integer")
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    runner = (
+        run_polishing_evaluation
+        if args.task == "polishing"
+        else run_drafting_evaluation
+    )
 
     try:
         summary = asyncio.run(
-            run_drafting_evaluation(
-                args.cases, args.output, args.provider, repeat=args.repeat
-            )
+            runner(args.cases, args.output, args.provider, repeat=args.repeat)
         )
     except KeyboardInterrupt:
         print(
