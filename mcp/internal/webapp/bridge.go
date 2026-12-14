@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 )
@@ -35,7 +36,10 @@ func (b PythonBridge) Call(ctx context.Context, action string, payload any) (jso
 	command.Stdin = bytes.NewReader(input)
 	output, err := command.Output()
 	if err != nil {
-		return nil, errors.New("agent operation failed")
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("agent %s failed: %w", action, ctx.Err())
+		}
+		return nil, fmt.Errorf("agent %s failed", action)
 	}
 	if len(output) > 1<<20 || !json.Valid(output) {
 		return nil, errors.New("agent returned an invalid response")
